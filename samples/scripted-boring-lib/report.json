@@ -1,0 +1,62 @@
+{
+ "schema_version": "2.0",
+ "project_profile": {
+  "trajectory_refs": [
+   8,
+   12
+  ],
+  "evidence": [
+   {
+    "file_path": "strutil.py",
+    "line_start": 7,
+    "line_end": 8,
+    "quote": "def shout(text: str) -> str:"
+   }
+  ],
+  "languages": [
+   "python"
+  ],
+  "frameworks": [],
+  "how_it_runs": "Imported as a library; no entry points, no I/O, no network"
+ },
+ "attack_surface": {
+  "entry_points": [],
+  "trust_boundaries": [],
+  "secrets_handling": null,
+  "dependency_posture": null
+ },
+ "observations": [],
+ "coverage_notes": {
+  "source": "agent_finish",
+  "summary": "Pure string utility library with three functions; no security-relevant surface found.",
+  "checked": [
+   "strutil.py (all 19 lines)",
+   "README.md"
+  ],
+  "not_checked": [],
+  "statement": "Nothing notable stood out: no input parsing, no network, no secrets, no dependencies. Here is what I checked and why: the only source file in full, plus the README.",
+  "files_read": [
+   {
+    "file_path": "strutil.py",
+    "ranges": [
+     [
+      1,
+      19
+     ]
+    ]
+   }
+  ]
+ },
+ "run_metadata": {
+  "run_id": "854cab64e8ea",
+  "provider": "fake",
+  "model": "fake-scripted",
+  "iterations": 4,
+  "prompt_tokens": 5300,
+  "completion_tokens": 250,
+  "cost_usd": 0.0,
+  "budget_usd": 10.0,
+  "outcome": "completed",
+  "stop_detail": "finish tool accepted"
+ }
+}

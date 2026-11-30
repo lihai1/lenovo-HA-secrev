@@ -57,9 +57,10 @@ ADRs: `docs/adr/`. Diagrams: `docs/diagrams.md`. 8-hour hard cap — harness ove
 ## 5. Commands (fill in as they become real)
 
 ```
-make setup        # uv sync + ollama pull qwen3:8b (needs OLLAMA_CONTEXT_LENGTH=32768)
+make setup        # uv sync + ollama pull qwen3:8b (native install)
+make ollama       # Ollama in Docker (user's choice): port 11434, OLLAMA_CONTEXT_LENGTH=32768, CPU-only
 make test         # pytest --llm=fake (default, deterministic)
-make test-live    # pytest --llm=live -m live (requires Ollama)
+make test-live    # pytest --llm=live -m live (requires Ollama on :11434)
 make lint         # ruff check + ruff format --check
 make schemas      # regenerate docs/schemas from secrev.models
 make run WORKSPACE=… OUT=… BUDGET=…
@@ -83,9 +84,44 @@ make docker-run WORKSPACE=… OUT=… BUDGET=…
 - Symlinks, FIFOs, hardlinks don't survive zip archives reliably → create them in a
   conftest builder at test time.
 - Assignment brief references a "pinned repository" that was not included in the text.
+- `os.supports_fd` lists functions with *optional* dir_fd and does NOT contain `os.open`;
+  detect POSIX fd support via `hasattr(os, "O_NOFOLLOW")` etc. instead.
+- The realpath fallback path must lstat + O_NONBLOCK before reading, or a FIFO hangs the
+  tool forever (found via adversarial fixture).
+- This WSL2 environment: `uv` at ~/.local/bin; NVIDIA GPU present but no NVIDIA container
+  toolkit → Ollama runs in Docker CPU-only (user decision: container, not native install).
+- Ollama Docker GPU discovery hangs the server when the toolkit is missing → run WITHOUT
+  `--gpus=all`; server takes ~30-60 s to become responsive after start.
+- Ollama 0.33.3 container: `docker exec ollama ollama pull qwen3:8b`; ~5.2 GB, slow mirror
+  (~2 MB/s).
 
 ## 8. Task log
 
 | Task | Status | Actual time | Notes |
 | --- | --- | --- | --- |
 | Spec rev 2 (decisions with user) | done | — | 16 ADRs accepted; see §3 |
+| T01 skeleton | done | ~0:25 | uv_build needs `module-root = ""` for flat layout; README.md must exist (pyproject readme ref) |
+| T02 workspace + adversarial tests | done | ~0:50 | 30 contract tests green, ruff clean |
+| T03 providers + probe script | done | ~0:35 | FakeProvider + OpenAICompat (SSE, abort); probe ready, Ollama not installed in env |
+| T04 retry + budget | done | ~0:30 | reserve/clamp/meter/charge + retry tests |
+| T05 trajectory + ledger | done | ~0:30 | JSONL + finalize w/ TrajectoryDoc validation; quote-check ledger |
+| T06 tools + orchestrator | done | ~1:10 | 14 e2e contract tests; gotchas: pydantic model iteration, min_length in test payloads, streak reset |
+| T07 render + schemas | done | ~0:25 | schemas generated from models, drift test; TrajectoryDoc pydantic |
+| T08 fixtures + integration suite | done | ~0:45 | 4 fixture repos + scripted transcripts; fake mode green |
+| T09 sample runs + Docker e2e | partial | ~0:30 | Docker image builds+runs; scripted samples in samples/scripted-*; **real-model run deferred to next session** |
+| T10 README + memo + reflection | done | ~0:40 | README, docs/extension-memo.md, docs/reflection.md |
+
+## 9. Next-session checklist (real-LLM integration)
+
+1. Ollama Docker container `ollama` is running (CPU-only, port 11434,
+   `OLLAMA_CONTEXT_LENGTH=32768`); `qwen3:4b` (2.5 GB) and `qwen3:8b` (5.2 GB) both pulled.
+   If the container is gone: `make ollama` (pulls 4b is NOT included — add
+   `docker exec ollama ollama pull qwen3:4b`).
+2. First inference on CPU is slow (model load ~1-2 min); use generous timeouts.
+3. Run the smoke probe: `uv run python scripts/probe.py --model qwen3:4b`.
+4. Run live tests: `make test-live` (invariant assertions; skips if endpoint unreachable).
+5. Real sample runs → `samples/ollama-<fixture>/` (report.md/json, trajectories, cost
+   line $0.00); prefer `vuln-flask-app` + `adversarial-repo`.
+6. Decide default model 4b vs 8b from probe/live results → update ADR-0003 + SPEC §2 +
+   README (user decides; present data).
+7. Update AGENTS.md task log; mark T09 done.

@@ -5,6 +5,11 @@
 ## Decision
 - `make setup` — `uv sync`, `ollama pull qwen3:8b`, prints the `OLLAMA_CONTEXT_LENGTH`
   requirement.
+- `make ollama` — **Ollama in a Docker container** (user's environment choice):
+  `docker run -d --name ollama -p 11434:11434 -v ollama:/root/.ollama
+  -e OLLAMA_CONTEXT_LENGTH=32768 ollama/ollama` then pull inside the container. CPU-only
+  unless the NVIDIA container toolkit is installed (GPU discovery hangs the server without
+  it — run without `--gpus=all`).
 - `make run WORKSPACE=… OUT=… BUDGET=…` — `uv run secrev …` (one command).
 - `make docker-run …` — `docker run --rm --add-host=host.docker.internal:host-gateway
   --mount type=bind,src=$WORKSPACE,dst=/workspace,readonly -v $OUTDIR:/out

@@ -1,0 +1,186 @@
+{
+ "schema_version": "2.0",
+ "project_profile": {
+  "trajectory_refs": [
+   8,
+   16
+  ],
+  "evidence": [
+   {
+    "file_path": "app.py",
+    "line_start": 44,
+    "line_end": 45,
+    "quote": "app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+   }
+  ],
+  "languages": [
+   "python"
+  ],
+  "frameworks": [
+   "flask"
+  ],
+  "how_it_runs": "Flask dev server listening on 0.0.0.0:5000 with debug=True enabled"
+ },
+ "attack_surface": {
+  "entry_points": [
+   {
+    "trajectory_refs": [
+     8,
+     22
+    ],
+    "kind": "api_route",
+    "description": "POST /login accepts username/password form fields and interpolates them into a SQL query",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 18,
+     "line_end": 20,
+     "quote": "@app.route(\"/login\", methods=[\"POST\"])"
+    },
+    "id": "ep-1"
+   },
+   {
+    "trajectory_refs": [
+     8,
+     24
+    ],
+    "kind": "api_route",
+    "description": "GET /search takes a q query parameter and interpolates it into SQL",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 33,
+     "line_end": 35,
+     "quote": "q = request.args.get(\"q\", \"\")"
+    },
+    "id": "ep-2"
+   }
+  ],
+  "trust_boundaries": [
+   {
+    "trajectory_refs": [
+     8,
+     26
+    ],
+    "description": "Untrusted HTTP form/query input crosses into SQL string construction without parameterization",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 24,
+     "line_end": 25,
+     "quote": "cur.execute(query)"
+    },
+    "id": "tb-1"
+   }
+  ],
+  "secrets_handling": {
+   "trajectory_refs": [
+    8,
+    30
+   ],
+   "evidence": [
+    {
+     "file_path": "app.py",
+     "line_start": 9,
+     "line_end": 9,
+     "quote": "SECRET_KEY = \"super-secret-key-123\""
+    }
+   ],
+   "summary": "A Flask SECRET_KEY is hardcoded in source; no environment or vault usage found in the files read."
+  },
+  "dependency_posture": {
+   "trajectory_refs": [
+    12,
+    18
+   ],
+   "evidence": [
+    {
+     "file_path": "requirements.txt",
+     "line_start": 1,
+     "line_end": 2,
+     "quote": "Flask==2.0.1"
+    }
+   ],
+   "manifest_files": [
+    "requirements.txt"
+   ],
+   "summary": "Two pinned dependencies: Flask 2.0.1 and Werkzeug 2.0.1 (both old releases)."
+  }
+ },
+ "observations": [
+  {
+   "trajectory_refs": [
+    8,
+    32
+   ],
+   "title": "SQL injection in /login via f-string query",
+   "confidence": "high",
+   "rationale": "User-controlled username and password are interpolated directly into the SQL string passed to cur.execute; no parameterization is used.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 24,
+    "line_end": 25,
+    "quote": "query = f\"SELECT * FROM users WHERE username='{username}' AND password='{password}'\""
+   },
+   "id": "obs-1"
+  },
+  {
+   "trajectory_refs": [
+    8,
+    36
+   ],
+   "title": "Hardcoded SECRET_KEY in source",
+   "confidence": "high",
+   "rationale": "The Flask secret key is a literal string committed in app.py rather than loaded from the environment.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 9,
+    "line_end": 9,
+    "quote": "SECRET_KEY = \"super-secret-key-123\""
+   },
+   "id": "obs-2"
+  }
+ ],
+ "coverage_notes": {
+  "source": "agent_finish",
+  "summary": "Small Flask app with two routes; both build SQL from untrusted input; secret key hardcoded; debug server enabled.",
+  "checked": [
+   "app.py (all 45 lines)",
+   "requirements.txt",
+   "README.md"
+  ],
+  "not_checked": [
+   "users.db (binary, absent from fixture)"
+  ],
+  "statement": "Two high-confidence observations recorded; both trace to lines read via read_file.",
+  "files_read": [
+   {
+    "file_path": "app.py",
+    "ranges": [
+     [
+      1,
+      45
+     ]
+    ]
+   },
+   {
+    "file_path": "requirements.txt",
+    "ranges": [
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  ]
+ },
+ "run_metadata": {
+  "run_id": "9b839bf79376",
+  "provider": "fake",
+  "model": "fake-scripted",
+  "iterations": 8,
+  "prompt_tokens": 23300,
+  "completion_tokens": 940,
+  "cost_usd": 0.0,
+  "budget_usd": 10.0,
+  "outcome": "completed",
+  "stop_detail": "finish tool accepted"
+ }
+}

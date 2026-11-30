@@ -1,158 +1,501 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "report.schema.json",
-  "title": "SecurityReviewReport",
-  "description": "Target contract (rev 2). Regenerated from secrev.models by `make schemas`; a test fails on drift.",
-  "type": "object",
-  "required": ["schema_version", "project_profile", "attack_surface", "observations", "coverage_notes", "run_metadata"],
-  "additionalProperties": false,
-  "properties": {
-    "schema_version": { "type": "string", "const": "2.0" },
-    "project_profile": {
-      "type": ["object", "null"],
-      "required": ["languages", "frameworks", "how_it_runs", "evidence", "trajectory_refs"],
-      "properties": {
-        "languages": { "type": "array", "items": { "type": "string" } },
-        "frameworks": { "type": "array", "items": { "type": "string" } },
-        "how_it_runs": { "type": "string" },
-        "evidence": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/evidence" } },
-        "trajectory_refs": { "$ref": "#/$defs/refs" }
-      },
-      "additionalProperties": false
-    },
-    "attack_surface": {
-      "type": "object",
-      "required": ["entry_points", "trust_boundaries", "secrets_handling", "dependency_posture"],
+  "$defs": {
+    "AttackSurface": {
+      "additionalProperties": false,
       "properties": {
         "entry_points": {
-          "type": "array",
+          "default": [],
           "items": {
-            "type": "object",
-            "required": ["id", "kind", "description", "evidence", "trajectory_refs"],
-            "properties": {
-              "id": { "type": "string" },
-              "kind": { "type": "string", "enum": ["network_listener", "api_route", "cli_args", "file_parser", "message_consumer", "other"] },
-              "description": { "type": "string" },
-              "evidence": { "$ref": "#/$defs/evidence" },
-              "trajectory_refs": { "$ref": "#/$defs/refs" }
-            },
-            "additionalProperties": false
-          }
+            "$ref": "#/$defs/EntryPointOut"
+          },
+          "title": "Entry Points",
+          "type": "array"
         },
         "trust_boundaries": {
-          "type": "array",
+          "default": [],
           "items": {
-            "type": "object",
-            "required": ["id", "description", "evidence", "trajectory_refs"],
-            "properties": {
-              "id": { "type": "string" },
-              "description": { "type": "string" },
-              "evidence": { "$ref": "#/$defs/evidence" },
-              "trajectory_refs": { "$ref": "#/$defs/refs" }
-            },
-            "additionalProperties": false
-          }
+            "$ref": "#/$defs/TrustBoundaryOut"
+          },
+          "title": "Trust Boundaries",
+          "type": "array"
         },
         "secrets_handling": {
-          "type": ["object", "null"],
-          "required": ["summary", "evidence", "trajectory_refs"],
-          "properties": {
-            "summary": { "type": "string" },
-            "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
-            "trajectory_refs": { "$ref": "#/$defs/refs" }
-          },
-          "additionalProperties": false
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretsOut"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "dependency_posture": {
-          "type": ["object", "null"],
-          "required": ["manifest_files", "summary", "evidence", "trajectory_refs"],
-          "properties": {
-            "manifest_files": { "type": "array", "items": { "type": "string" }, "description": "Paths seen via list_dir/read_file" },
-            "summary": { "type": "string" },
-            "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
-            "trajectory_refs": { "$ref": "#/$defs/refs" }
-          },
-          "additionalProperties": false
-        }
-      },
-      "additionalProperties": false
-    },
-    "observations": {
-      "type": "array",
-      "maxItems": 5,
-      "items": {
-        "type": "object",
-        "required": ["id", "title", "confidence", "rationale", "evidence", "trajectory_refs"],
-        "properties": {
-          "id": { "type": "string" },
-          "title": { "type": "string", "maxLength": 120 },
-          "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
-          "rationale": { "type": "string" },
-          "evidence": { "$ref": "#/$defs/evidence" },
-          "trajectory_refs": { "$ref": "#/$defs/refs" }
-        },
-        "additionalProperties": false
-      }
-    },
-    "coverage_notes": {
-      "type": "object",
-      "required": ["source", "checked", "not_checked", "statement", "files_read"],
-      "properties": {
-        "source": { "type": "string", "enum": ["agent_finish", "generated_on_stop"], "description": "agent_finish = from finish tool; generated_on_stop = deterministic from ledger when the run degraded" },
-        "summary": { "type": "string" },
-        "checked": { "type": "array", "items": { "type": "string" } },
-        "not_checked": { "type": "array", "items": { "type": "string" } },
-        "statement": { "type": "string" },
-        "files_read": {
-          "type": "array",
-          "description": "From the ledger: what was actually read",
-          "items": {
-            "type": "object",
-            "required": ["file_path", "ranges"],
-            "properties": {
-              "file_path": { "type": "string" },
-              "ranges": { "type": "array", "items": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 } }
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DependencyOut"
             },
-            "additionalProperties": false
-          }
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
-      "additionalProperties": false
+      "title": "AttackSurface",
+      "type": "object"
     },
-    "run_metadata": {
-      "type": "object",
-      "required": ["run_id", "provider", "model", "iterations", "prompt_tokens", "completion_tokens", "cost_usd", "budget_usd", "outcome", "stop_detail"],
+    "CoverageNotes": {
+      "additionalProperties": false,
       "properties": {
-        "run_id": { "type": "string" },
-        "provider": { "type": "string" },
-        "model": { "type": "string" },
-        "iterations": { "type": "integer" },
-        "prompt_tokens": { "type": "integer" },
-        "completion_tokens": { "type": "integer" },
-        "cost_usd": { "type": "number" },
-        "budget_usd": { "type": "number" },
-        "outcome": { "type": "string", "enum": ["completed", "budget_exhausted", "iteration_cap", "timeout", "provider_failure", "malformed_output", "context_overflow", "internal_error"] },
-        "stop_detail": { "type": "string" }
+        "source": {
+          "enum": [
+            "agent_finish",
+            "generated_on_stop"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "summary": {
+          "default": "",
+          "title": "Summary",
+          "type": "string"
+        },
+        "checked": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Checked",
+          "type": "array"
+        },
+        "not_checked": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Not Checked",
+          "type": "array"
+        },
+        "statement": {
+          "default": "",
+          "title": "Statement",
+          "type": "string"
+        },
+        "files_read": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Files Read",
+          "type": "array"
+        }
       },
-      "additionalProperties": false
+      "required": [
+        "source"
+      ],
+      "title": "CoverageNotes",
+      "type": "object"
+    },
+    "DependencyOut": {
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_refs": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Trajectory Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceModel"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "manifest_files": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Manifest Files",
+          "type": "array"
+        },
+        "summary": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "manifest_files",
+        "summary"
+      ],
+      "title": "DependencyOut",
+      "type": "object"
+    },
+    "EntryPointOut": {
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_refs": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Trajectory Refs",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "network_listener",
+            "api_route",
+            "cli_args",
+            "file_parser",
+            "message_consumer",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "description": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceModel"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "description",
+        "evidence",
+        "id"
+      ],
+      "title": "EntryPointOut",
+      "type": "object"
+    },
+    "EvidenceModel": {
+      "additionalProperties": false,
+      "properties": {
+        "file_path": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "File Path",
+          "type": "string"
+        },
+        "line_start": {
+          "minimum": 1,
+          "title": "Line Start",
+          "type": "integer"
+        },
+        "line_end": {
+          "minimum": 1,
+          "title": "Line End",
+          "type": "integer"
+        },
+        "quote": {
+          "description": "Verbatim text from the cited lines",
+          "maxLength": 300,
+          "minLength": 3,
+          "title": "Quote",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "line_start",
+        "line_end",
+        "quote"
+      ],
+      "title": "EvidenceModel",
+      "type": "object"
+    },
+    "ObservationOut": {
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_refs": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Trajectory Refs",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 3,
+          "title": "Title",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "rationale": {
+          "maxLength": 4000,
+          "minLength": 3,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceModel"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "confidence",
+        "rationale",
+        "evidence",
+        "id"
+      ],
+      "title": "ObservationOut",
+      "type": "object"
+    },
+    "ProfileOut": {
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_refs": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Trajectory Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceModel"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "languages": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "Languages",
+          "type": "array"
+        },
+        "frameworks": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Frameworks",
+          "type": "array"
+        },
+        "how_it_runs": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "How It Runs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "languages",
+        "how_it_runs"
+      ],
+      "title": "ProfileOut",
+      "type": "object"
+    },
+    "RunMetadata": {
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "iterations": {
+          "title": "Iterations",
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "title": "Prompt Tokens",
+          "type": "integer"
+        },
+        "completion_tokens": {
+          "title": "Completion Tokens",
+          "type": "integer"
+        },
+        "cost_usd": {
+          "title": "Cost Usd",
+          "type": "number"
+        },
+        "budget_usd": {
+          "title": "Budget Usd",
+          "type": "number"
+        },
+        "outcome": {
+          "title": "Outcome",
+          "type": "string"
+        },
+        "stop_detail": {
+          "default": "",
+          "title": "Stop Detail",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "provider",
+        "model",
+        "iterations",
+        "prompt_tokens",
+        "completion_tokens",
+        "cost_usd",
+        "budget_usd",
+        "outcome"
+      ],
+      "title": "RunMetadata",
+      "type": "object"
+    },
+    "SecretsOut": {
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_refs": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Trajectory Refs",
+          "type": "array"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/EvidenceModel"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "summary": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Summary",
+          "type": "string"
+        }
+      },
+      "required": [
+        "evidence",
+        "summary"
+      ],
+      "title": "SecretsOut",
+      "type": "object"
+    },
+    "TrustBoundaryOut": {
+      "additionalProperties": false,
+      "properties": {
+        "trajectory_refs": {
+          "default": [],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Trajectory Refs",
+          "type": "array"
+        },
+        "description": {
+          "maxLength": 2000,
+          "minLength": 3,
+          "title": "Description",
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/EvidenceModel"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "evidence",
+        "id"
+      ],
+      "title": "TrustBoundaryOut",
+      "type": "object"
     }
   },
-  "$defs": {
-    "evidence": {
-      "type": "object",
-      "required": ["file_path", "line_start", "line_end", "quote"],
-      "properties": {
-        "file_path": { "type": "string", "description": "Workspace-relative POSIX path" },
-        "line_start": { "type": "integer", "minimum": 1 },
-        "line_end": { "type": "integer", "minimum": 1 },
-        "quote": { "type": "string", "minLength": 3, "maxLength": 300, "description": "Verbatim (whitespace-normalized) text from the cited lines; verified against the ledger" }
-      },
-      "additionalProperties": false
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "2.0",
+      "default": "2.0",
+      "title": "Schema Version",
+      "type": "string"
     },
-    "refs": {
-      "type": "array",
-      "items": { "type": "integer", "minimum": 0 },
-      "description": "Trajectory seq ids: the accepting tool_call + the tool_results that supplied the cited lines"
+    "project_profile": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProfileOut"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "attack_surface": {
+      "$ref": "#/$defs/AttackSurface"
+    },
+    "observations": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ObservationOut"
+      },
+      "maxItems": 5,
+      "title": "Observations",
+      "type": "array"
+    },
+    "coverage_notes": {
+      "$ref": "#/$defs/CoverageNotes"
+    },
+    "run_metadata": {
+      "$ref": "#/$defs/RunMetadata"
     }
-  }
+  },
+  "required": [
+    "attack_surface",
+    "coverage_notes",
+    "run_metadata"
+  ],
+  "type": "object"
 }

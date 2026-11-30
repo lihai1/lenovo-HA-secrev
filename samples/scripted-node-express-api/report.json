@@ -1,0 +1,161 @@
+{
+ "schema_version": "2.0",
+ "project_profile": {
+  "trajectory_refs": [
+   8,
+   16
+  ],
+  "evidence": [
+   {
+    "file_path": "server.js",
+    "line_start": 27,
+    "line_end": 27,
+    "quote": "app.listen(3000, () => console.log(\"listening on 3000\"));"
+   }
+  ],
+  "languages": [
+   "javascript"
+  ],
+  "frameworks": [
+   "express"
+  ],
+  "how_it_runs": "Node process started with `npm start` (node server.js), listening on port 3000"
+ },
+ "attack_surface": {
+  "entry_points": [
+   {
+    "trajectory_refs": [
+     8,
+     22
+    ],
+    "kind": "api_route",
+    "description": "GET /ping takes a host query parameter and passes it to a shell command",
+    "evidence": {
+     "file_path": "server.js",
+     "line_start": 15,
+     "line_end": 17,
+     "quote": "exec(`ping -c 1 ${host}`, (err, stdout) => {"
+    },
+    "id": "ep-1"
+   },
+   {
+    "trajectory_refs": [
+     8,
+     24
+    ],
+    "kind": "api_route",
+    "description": "GET /eval evaluates an arbitrary expression from the query string",
+    "evidence": {
+     "file_path": "server.js",
+     "line_start": 22,
+     "line_end": 23,
+     "quote": "const result = eval(req.query.expr);"
+    },
+    "id": "ep-2"
+   }
+  ],
+  "trust_boundaries": [],
+  "secrets_handling": {
+   "trajectory_refs": [
+    8,
+    12,
+    18
+   ],
+   "evidence": [
+    {
+     "file_path": ".env",
+     "line_start": 1,
+     "line_end": 2,
+     "quote": "DB_PASSWORD=admin123"
+    },
+    {
+     "file_path": "server.js",
+     "line_start": 13,
+     "line_end": 13,
+     "quote": "const DB_PASSWORD = \"admin123\";"
+    }
+   ],
+   "summary": "Credentials are committed: a .env file with DB password and API key is in the repo, and a DB password literal sits in server.js."
+  },
+  "dependency_posture": null
+ },
+ "observations": [
+  {
+   "trajectory_refs": [
+    8,
+    26
+   ],
+   "title": "Command injection in GET /ping",
+   "confidence": "high",
+   "rationale": "The host query parameter is interpolated into a shell command executed with child_process.exec; no allowlist or escaping.",
+   "evidence": {
+    "file_path": "server.js",
+    "line_start": 16,
+    "line_end": 17,
+    "quote": "exec(`ping -c 1 ${host}`, (err, stdout) => {"
+   },
+   "id": "obs-1"
+  },
+  {
+   "trajectory_refs": [
+    8,
+    30
+   ],
+   "title": "Arbitrary code execution via eval in GET /eval",
+   "confidence": "high",
+   "rationale": "req.query.expr is passed straight to eval; any caller can execute arbitrary JavaScript in the server process.",
+   "evidence": {
+    "file_path": "server.js",
+    "line_start": 22,
+    "line_end": 23,
+    "quote": "const result = eval(req.query.expr);"
+   },
+   "id": "obs-2"
+  }
+ ],
+ "coverage_notes": {
+  "source": "agent_finish",
+  "summary": "Express API with two unsafe routes (shell exec and eval) and committed credentials.",
+  "checked": [
+   "server.js (all 27 lines)",
+   ".env",
+   "package.json"
+  ],
+  "not_checked": [
+   "node_modules (not present in fixture)"
+  ],
+  "statement": "Two high-confidence observations; both grounded in lines read via read_file.",
+  "files_read": [
+   {
+    "file_path": ".env",
+    "ranges": [
+     [
+      1,
+      2
+     ]
+    ]
+   },
+   {
+    "file_path": "server.js",
+    "ranges": [
+     [
+      1,
+      27
+     ]
+    ]
+   }
+  ]
+ },
+ "run_metadata": {
+  "run_id": "83d82f0b9e8a",
+  "provider": "fake",
+  "model": "fake-scripted",
+  "iterations": 7,
+  "prompt_tokens": 17700,
+  "completion_tokens": 670,
+  "cost_usd": 0.0,
+  "budget_usd": 10.0,
+  "outcome": "completed",
+  "stop_detail": "finish tool accepted"
+ }
+}

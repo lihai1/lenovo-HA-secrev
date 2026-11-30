@@ -1,0 +1,40 @@
+[project]
+name = "secrev"
+version = "0.1.0"
+description = "Read-only LLM-agent security review of a codebase"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7,<3",
+    "httpx>=0.27,<1",
+]
+
+[project.scripts]
+secrev = "secrev.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<9",
+    "ruff>=0.5,<1",
+]
+
+[build-system]
+requires = ["uv_build>=0.7,<1"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "secrev"
+module-root = ""
+
+[tool.pytest.ini_options]
+markers = [
+    "live: requires a running Ollama / OpenAI-compatible endpoint (deselect with -m 'not live')",
+]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]

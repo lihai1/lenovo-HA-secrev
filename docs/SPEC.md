@@ -106,17 +106,20 @@ to every tool result so the model can decide when it has seen enough.
 ```python
 class Provider(Protocol):
     name: str
+
     def chat(self, req: ChatRequest, on_token: Callable[[int], bool]) -> ChatResponse: ...
+
     # on_token(n_new_completion_tokens) -> False means "abort now" (budget hit)
+
 
 @dataclass
 class ChatResponse:
     text: str | None
-    tool_calls: list[RawToolCall]    # name + raw argument string (unvalidated)
-    usage: Usage                     # prompt/completion tokens (0 if unknown)
-    finish_reason: str               # stop | tool_calls | length | aborted
+    tool_calls: list[RawToolCall]  # name + raw argument string (unvalidated)
+    usage: Usage  # prompt/completion tokens (0 if unknown)
+    finish_reason: str  # stop | tool_calls | length | aborted
     latency_ms: int
-    raw: dict                        # provider payload summary for trajectory
+    raw: dict  # provider payload summary for trajectory
 ```
 
 `OpenAICompatProvider` config: `SECREV_BASE_URL` (default `http://localhost:11434/v1`),
