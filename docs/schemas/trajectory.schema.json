@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "trajectory.schema.json",
+  "title": "RunTrajectory",
+  "description": "Finalized trajectory.json (rev 2). Each element of `events` is also one line of trajectory.jsonl.",
+  "type": "object",
+  "required": ["schema_version", "header", "events", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.0" },
+    "header": {
+      "type": "object",
+      "required": ["run_id", "started_at", "workspace", "budget_usd", "provider", "model", "base_url", "max_iterations", "max_wall_seconds", "max_tokens", "price_in_per_mtok", "price_out_per_mtok", "secrev_version"],
+      "properties": {
+        "run_id": { "type": "string" },
+        "started_at": { "type": "string", "format": "date-time" },
+        "workspace": { "type": "string" },
+        "budget_usd": { "type": "number" },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "base_url": { "type": "string", "description": "Never contains credentials" },
+        "max_iterations": { "type": "integer" },
+        "max_wall_seconds": { "type": "integer" },
+        "max_tokens": { "type": "integer" },
+        "price_in_per_mtok": { "type": "number" },
+        "price_out_per_mtok": { "type": "number" },
+        "secrev_version": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["seq", "parent_seq", "ts", "type", "payload"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 0 },
+          "parent_seq": { "type": ["integer", "null"] },
+          "ts": { "type": "string", "format": "date-time" },
+          "iteration": { "type": "integer" },
+          "type": {
+            "type": "string",
+            "enum": ["run_start", "llm_request", "llm_response", "llm_retry", "llm_abort", "tool_call", "tool_result", "budget_event", "stop", "run_end"]
+          },
+          "payload": {
+            "type": "object",
+            "description": "llm_request: new_messages[], message_count, prompt_sha256, est_prompt_tokens, max_tokens, reserved_usd | llm_response: text, reasoning?, tool_calls[{id,name,arguments_raw}], finish_reason, usage{prompt_tokens,completion_tokens,estimated}, latency_ms, cost_usd | llm_retry: attempt, status, error, wait_s, retry_after_s | llm_abort: reason, streamed_tokens, cost_usd | tool_call: call_id, name, arguments_raw | tool_result: call_id, name, ok, error_kind?, feedback?, result_preview, ledger_delta?, record_id?, duration_ms | budget_event: action(reserve|clamp|refuse|abort|charge), spent_usd, remaining_usd, amount_usd | stop: reason, detail | run_end: outcome, iterations, total_cost_usd, prompt_tokens, completion_tokens, outputs{}"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["outcome", "iterations", "llm_calls", "tool_calls", "rejected_tool_calls", "retries", "total_cost_usd", "prompt_tokens", "completion_tokens", "wall_ms"],
+      "properties": {
+        "outcome": { "type": "string" },
+        "iterations": { "type": "integer" },
+        "llm_calls": { "type": "integer" },
+        "tool_calls": { "type": "integer" },
+        "rejected_tool_calls": { "type": "integer" },
+        "retries": { "type": "integer" },
+        "total_cost_usd": { "type": "number" },
+        "prompt_tokens": { "type": "integer" },
+        "completion_tokens": { "type": "integer" },
+        "wall_ms": { "type": "integer" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

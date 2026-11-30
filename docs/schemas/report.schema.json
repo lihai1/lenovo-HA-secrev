@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "report.schema.json",
+  "title": "SecurityReviewReport",
+  "description": "Target contract (rev 2). Regenerated from secrev.models by `make schemas`; a test fails on drift.",
+  "type": "object",
+  "required": ["schema_version", "project_profile", "attack_surface", "observations", "coverage_notes", "run_metadata"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.0" },
+    "project_profile": {
+      "type": ["object", "null"],
+      "required": ["languages", "frameworks", "how_it_runs", "evidence", "trajectory_refs"],
+      "properties": {
+        "languages": { "type": "array", "items": { "type": "string" } },
+        "frameworks": { "type": "array", "items": { "type": "string" } },
+        "how_it_runs": { "type": "string" },
+        "evidence": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/evidence" } },
+        "trajectory_refs": { "$ref": "#/$defs/refs" }
+      },
+      "additionalProperties": false
+    },
+    "attack_surface": {
+      "type": "object",
+      "required": ["entry_points", "trust_boundaries", "secrets_handling", "dependency_posture"],
+      "properties": {
+        "entry_points": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "description", "evidence", "trajectory_refs"],
+            "properties": {
+              "id": { "type": "string" },
+              "kind": { "type": "string", "enum": ["network_listener", "api_route", "cli_args", "file_parser", "message_consumer", "other"] },
+              "description": { "type": "string" },
+              "evidence": { "$ref": "#/$defs/evidence" },
+              "trajectory_refs": { "$ref": "#/$defs/refs" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "trust_boundaries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "description", "evidence", "trajectory_refs"],
+            "properties": {
+              "id": { "type": "string" },
+              "description": { "type": "string" },
+              "evidence": { "$ref": "#/$defs/evidence" },
+              "trajectory_refs": { "$ref": "#/$defs/refs" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "secrets_handling": {
+          "type": ["object", "null"],
+          "required": ["summary", "evidence", "trajectory_refs"],
+          "properties": {
+            "summary": { "type": "string" },
+            "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+            "trajectory_refs": { "$ref": "#/$defs/refs" }
+          },
+          "additionalProperties": false
+        },
+        "dependency_posture": {
+          "type": ["object", "null"],
+          "required": ["manifest_files", "summary", "evidence", "trajectory_refs"],
+          "properties": {
+            "manifest_files": { "type": "array", "items": { "type": "string" }, "description": "Paths seen via list_dir/read_file" },
+            "summary": { "type": "string" },
+            "evidence": { "type": "array", "items": { "$ref": "#/$defs/evidence" } },
+            "trajectory_refs": { "$ref": "#/$defs/refs" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "observations": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "confidence", "rationale", "evidence", "trajectory_refs"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string", "maxLength": 120 },
+          "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+          "rationale": { "type": "string" },
+          "evidence": { "$ref": "#/$defs/evidence" },
+          "trajectory_refs": { "$ref": "#/$defs/refs" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "coverage_notes": {
+      "type": "object",
+      "required": ["source", "checked", "not_checked", "statement", "files_read"],
+      "properties": {
+        "source": { "type": "string", "enum": ["agent_finish", "generated_on_stop"], "description": "agent_finish = from finish tool; generated_on_stop = deterministic from ledger when the run degraded" },
+        "summary": { "type": "string" },
+        "checked": { "type": "array", "items": { "type": "string" } },
+        "not_checked": { "type": "array", "items": { "type": "string" } },
+        "statement": { "type": "string" },
+        "files_read": {
+          "type": "array",
+          "description": "From the ledger: what was actually read",
+          "items": {
+            "type": "object",
+            "required": ["file_path", "ranges"],
+            "properties": {
+              "file_path": { "type": "string" },
+              "ranges": { "type": "array", "items": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 } }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "run_metadata": {
+      "type": "object",
+      "required": ["run_id", "provider", "model", "iterations", "prompt_tokens", "completion_tokens", "cost_usd", "budget_usd", "outcome", "stop_detail"],
+      "properties": {
+        "run_id": { "type": "string" },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "iterations": { "type": "integer" },
+        "prompt_tokens": { "type": "integer" },
+        "completion_tokens": { "type": "integer" },
+        "cost_usd": { "type": "number" },
+        "budget_usd": { "type": "number" },
+        "outcome": { "type": "string", "enum": ["completed", "budget_exhausted", "iteration_cap", "timeout", "provider_failure", "malformed_output", "context_overflow", "internal_error"] },
+        "stop_detail": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "required": ["file_path", "line_start", "line_end", "quote"],
+      "properties": {
+        "file_path": { "type": "string", "description": "Workspace-relative POSIX path" },
+        "line_start": { "type": "integer", "minimum": 1 },
+        "line_end": { "type": "integer", "minimum": 1 },
+        "quote": { "type": "string", "minLength": 3, "maxLength": 300, "description": "Verbatim (whitespace-normalized) text from the cited lines; verified against the ledger" }
+      },
+      "additionalProperties": false
+    },
+    "refs": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 },
+      "description": "Trajectory seq ids: the accepting tool_call + the tool_results that supplied the cited lines"
+    }
+  }
+}
