@@ -6,7 +6,7 @@ trajectory). Each task: build → its contract test green → next. Log actual t
 in AGENTS.md §Task log.
 
 | ID | Box | Task | Done when |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | T01 | 0:20 | Skeleton: `uv init`, pyproject (pydantic, httpx; dev: pytest, ruff — versions ≥7 days old), package layout (SPEC §3.1), `secrev` script, Makefile, Dockerfile | `make test` runs (0 tests), `uv run secrev --help` works |
 | T02 | 1:00 | `workspace.py` + adversarial conftest builder + contract tests (ADR-0010 #1) **red first** | all path-security tests green on Linux |
 | T03 | 0:40 | `providers/base.py`, `fake.py`, `openai_compat.py` (SSE, tool-call deltas, `on_token` abort, typed `ProviderError`); **smoke probe** `scripts/probe.py` vs Ollama qwen3:8b: 3 forced tool calls, `/no_think` behaviour | probe emits 3 well-formed calls; result noted in AGENTS.md |

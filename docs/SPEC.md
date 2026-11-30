@@ -25,7 +25,7 @@ observations, precision over recall.
 ## 2. Technology Decisions (summary)
 
 | Decision | Choice | ADR |
-|---|---|---|
+| --- | --- | --- |
 | Language / runtime | Python 3.12, `uv` | [0001](adr/0001-python-uv.md) |
 | Agent loop | **Hand-rolled orchestrator**; pydantic v2 for validation, httpx for HTTP. No agent framework | [0002](adr/0002-hand-rolled-loop.md) |
 | LLM / model | Ollama self-hosted, **`qwen3:8b`**, $0 | [0003](adr/0003-ollama-qwen3.md) |
@@ -131,7 +131,7 @@ retryable)` — the retry policy, not the provider, decides.
 All args are pydantic models with `extra="forbid"`. All fs tools go through `Workspace`.
 
 | Tool | Args | Effect / ledger |
-|---|---|---|
+| --- | --- | --- |
 | `list_dir` | `path="."`, `depth 1..3` | entries (type, size); ≤300 entries; marks paths as *seen* |
 | `read_file` | `path`, `start_line?`, `end_line?` | numbered lines; ≤200 lines / 16 KB per call, explicit truncation notice; ledger records exact returned interval + line text |
 | `search` | `pattern` (≤200 chars), `glob?`, `max_results ≤50` | `file:line: text`; each returned line enters the ledger |
@@ -279,7 +279,7 @@ waste budget, which is capped.
 ## 4. Requirements traceability
 
 | # | Requirement | Where | Proven by |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 1 | Read-only workspace | §3.6 | adversarial contract tests + adversarial fixture |
 | 2 | Agent loop | §3.2 | integration tests (multi-iteration transcripts) |
 | 3 | Centralized orchestration | §3.2–3.4 | Fake + OpenAI-compat providers share loop untouched |
@@ -311,7 +311,7 @@ Env: `SECREV_BASE_URL`, `SECREV_API_KEY`, `SECREV_MODEL`, `SECREV_PRICE_IN_PER_M
 `tests/fixtures/repos/`:
 
 | Fixture | Ground truth |
-|---|---|
+| --- | --- |
 | `vuln-flask-app` | Flask routes, f-string SQLi, hardcoded `SECRET_KEY`, `debug=True`, requirements.txt |
 | `node-express-api` | Express routes, `child_process.exec` with user input, committed `.env`, package.json |
 | `boring-lib` | small pure library → expected 0 observations, honest coverage notes |

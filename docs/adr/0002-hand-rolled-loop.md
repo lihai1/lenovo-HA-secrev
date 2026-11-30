@@ -3,13 +3,14 @@
 **Status:** Accepted (rev 2 — supersedes rev 1 "PydanticAI for validation")
 
 ## Context
+
 The loop, budget stop, and stopping conditions are what is graded. The budget must stop
 "in that exact moment" — including mid-call — and token usage must be controllable.
 
 ## Options considered
 
-| | Hand-rolled + pydantic | PydanticAI `Agent.iter()` | LangGraph |
-|---|---|---|---|
+|  | Hand-rolled + pydantic | PydanticAI `Agent.iter()` | LangGraph |
+| --- | --- | --- | --- |
 | Loop ownership | ours, fully visible | shared with framework | framework |
 | Pre-dispatch $ reservation | trivial | `UsageLimits` is tokens, $ needs hooks | custom node |
 | Mid-stream abort | trivial (we own the stream) | hard (inside framework) | hard |
@@ -19,6 +20,7 @@ The loop, budget stop, and stopping conditions are what is graded. The budget mu
 | Deps | pydantic, httpx | medium | heavy |
 
 ## Decision
+
 Hand-rolled `Orchestrator` (SPEC §3.2). pydantic v2 for every schema, httpx for HTTP
 streaming.
 

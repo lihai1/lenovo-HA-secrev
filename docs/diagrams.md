@@ -11,23 +11,23 @@ graph TB
     CLI["cli.py (argparse)"] --> ORCH
 
     subgraph App["secrev process"]
-        ORCH["Orchestrator «loop owner»<br/>stop conditions · dispatch · validate_or_feedback · finalize"]
-        ORCH --> PROV["Provider «protocol»<br/>chat(req, on_token)"]
-        ORCH --> RETRY["RetryPolicy<br/>429/5xx · Retry-After · jitter"]
-        ORCH --> BUDGET["BudgetTracker<br/>reserve · clamp · meter · charge"]
-        ORCH --> REG["ToolRegistry<br/>list_dir · read_file · search<br/>record_* · finish"]
+        ORCH["Orchestrator [loop owner]<br/>stop conditions, dispatch, validate_or_feedback, finalize"]
+        ORCH --> PROV["Provider [protocol]<br/>chat(req, on_token)"]
+        ORCH --> RETRY["RetryPolicy<br/>429/5xx, Retry-After, jitter"]
+        ORCH --> BUDGET["BudgetTracker<br/>reserve, clamp, meter, charge"]
+        ORCH --> REG["ToolRegistry<br/>list_dir, read_file, search<br/>record_*, finish"]
         ORCH --> LEDGER["GroundednessLedger<br/>intervals + line text + source seq"]
-        ORCH --> TRAJ["TrajectoryRecorder<br/>JSONL append → final JSON"]
+        ORCH --> TRAJ["TrajectoryRecorder<br/>JSONL append to final JSON"]
         ORCH --> RB["models.Report + render.py"]
-        PROV -.-> OAI["OpenAICompatProvider<br/>SSE stream · tool-call deltas · abort"]
-        PROV -.-> FAKE["FakeProvider<br/>script · faults · prices"]
-        REG --> WS["Workspace «security boundary»<br/>validate → O_NOFOLLOW fd walk → fstat<br/>NO write calls"]
+        PROV -.-> OAI["OpenAICompatProvider<br/>SSE stream, tool-call deltas, abort"]
+        PROV -.-> FAKE["FakeProvider<br/>script, faults, prices"]
+        REG --> WS["Workspace [security boundary]<br/>validate, O_NOFOLLOW fd walk, fstat<br/>NO write calls"]
     end
 
-    WS --> FS[("target repo «read-only»")]
+    WS --> FS[("target repo [read-only]")]
     OAI -->|"HTTP /v1/chat/completions"| LLM["Ollama qwen3:8b<br/>(or any OpenAI-compatible)"]
-    RB --> OUT[("report.md · report.json")]
-    TRAJ --> OUT2[("trajectory.jsonl · trajectory.json")]
+    RB --> OUT[("report.md, report.json")]
+    TRAJ --> OUT2[("trajectory.jsonl, trajectory.json")]
 ```
 
 ---
@@ -47,8 +47,8 @@ classDiagram
         +iteration: int
         +malformed_streak: int
         +records: Records
-        +finished: FinishArgs?
-        +messages: list~Message~
+        +finished: FinishArgs
+        +messages: list[Message]
     }
     class Provider {
         <<protocol>>
@@ -56,8 +56,8 @@ classDiagram
         +chat(req: ChatRequest, on_token) ChatResponse
     }
     class ChatResponse {
-        +text: str?
-        +tool_calls: list~RawToolCall~
+        +text: str
+        +tool_calls: list[RawToolCall]
         +usage: Usage
         +finish_reason: str
         +latency_ms: int
@@ -65,7 +65,7 @@ classDiagram
     class BudgetTracker {
         +budget: float
         +spent: float
-        +reserve(est_prompt, max_tokens) Reservation | Refusal
+        +reserve(est_prompt, max_tokens) Reservation or Refusal
         +meter(n_tokens) bool
         +charge(usage) float
     }
@@ -74,19 +74,19 @@ classDiagram
     }
     class ToolSpec {
         +name: str
-        +args_model: type~BaseModel~
+        +args_model: type[BaseModel]
         +handler(args, ctx) ToolOutput
     }
     class Workspace {
         +root_fd: int
-        +list_dir(rel, depth) list~Entry~
+        +list_dir(rel, depth) list[Entry]
         +read_lines(rel, start, end) Lines
-        +search(pattern, glob, max) list~Match~
+        +search(pattern, glob, max) list[Match]
     }
     class GroundednessLedger {
         +add(file, start, end, lines, seq)
-        +verify(evidence) Ok | Feedback
-        +refs_for(evidence) list~int~
+        +verify(evidence) Ok or Feedback
+        +refs_for(evidence) list[int]
     }
     class TrajectoryRecorder {
         +emit(type, payload, parent) int
@@ -96,7 +96,7 @@ classDiagram
         <<pydantic>>
         project_profile
         attack_surface
-        observations ≤5
+        observations max 5
         coverage_notes
         run_metadata
     }
@@ -325,7 +325,7 @@ graph TB
     end
     OLL["Host Ollama :11434<br/>qwen3:8b, OLLAMA_CONTEXT_LENGTH=32768"]
     C -->|"--add-host host.docker.internal:host-gateway"| OLL
-    U -->|localhost| OLL
+    U -->|"localhost"| OLL
     ALT["Any OpenAI-compatible endpoint<br/>SECREV_BASE_URL + SECREV_API_KEY"]
     C -.-> ALT
     U -.-> ALT

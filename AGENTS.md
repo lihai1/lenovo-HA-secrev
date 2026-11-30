@@ -25,7 +25,7 @@ ADRs: `docs/adr/`. Diagrams: `docs/diagrams.md`. 8-hour hard cap — harness ove
 ## 3. Accepted decisions (do NOT reopen without a new user request)
 
 | Area | Accepted | Rejected (why) | ADR |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Language | Python 3.12 + uv | TS/Go/Rust (time) | 0001 |
 | Loop | Hand-rolled orchestrator, pydantic + httpx | PydanticAI (no clean mid-stream abort, $ budget needs hooks), LangGraph (hides loop) | 0002 |
 | Model | Ollama `qwen3:8b` | DictaLM-1.7B (tool-call risk), OpenRouter free (rate limits/key), Gemini (key) | 0003 |
@@ -87,5 +87,5 @@ make docker-run WORKSPACE=… OUT=… BUDGET=…
 ## 8. Task log
 
 | Task | Status | Actual time | Notes |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Spec rev 2 (decisions with user) | done | — | 16 ADRs accepted; see §3 |
