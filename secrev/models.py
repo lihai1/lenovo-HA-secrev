@@ -90,6 +90,16 @@ class FinishArgs(BaseModel):
     statement: str = Field(min_length=3, max_length=4000)
 
 
+class StateSummary(BaseModel):
+    """Per-iteration working-memory summary (ADR-0020). Not report evidence."""
+
+    model_config = _CONF
+
+    finished: list[str] = Field(default_factory=list, max_length=20)
+    remaining: list[str] = Field(default_factory=list, max_length=20)
+    notes: str = Field(default="", max_length=1200)
+
+
 # --- tool args -----------------------------------------------------------------
 
 
@@ -185,6 +195,9 @@ class RunMetadata(BaseModel):
     budget_usd: float
     outcome: str
     stop_detail: str = ""
+    # actually-served models in call order (ADR-0021 fallback may reroute); empty
+    # when the provider does not report response.model
+    served_models: list[str] = Field(default_factory=list)
 
 
 class Report(BaseModel):

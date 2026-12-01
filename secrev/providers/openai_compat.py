@@ -29,19 +29,47 @@ class OpenAICompatProvider:
         api_key: str | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 300.0,
+        extra_headers: dict[str, str] | None = None,
+        extra_body: dict[str, Any] | None = None,
+        transport: httpx.BaseTransport | None = None,
+        fallback_models: list[str] | None = None,
     ) -> None:
         self.model = model
+        self._extra_body = dict(extra_body or {})
+        self.fallback_models = list(fallback_models or [])
+        self._rotation = 0
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        headers.update(extra_headers or {})
         self._client = httpx.Client(
             base_url=base_url.rstrip("/"),
             headers=headers,
             timeout=httpx.Timeout(connect=connect_timeout, read=read_timeout, write=30.0, pool=10.0),
+            transport=transport,
         )
 
     def close(self) -> None:
         self._client.close()
+
+    def _models_array(self) -> list[str]:
+        """Fallback window for this call (ADR-0021).
+
+        OpenRouter caps the `models` array at 3 entries, so each LLM turn sends
+        [primary, one rotating free model, catch-all router] — spreading burst
+        load across the chain while keeping the router as the final safety net."""
+        if not self.fallback_models:
+            return []
+        catch_all = "openrouter/free"
+        pool = [m for m in self.fallback_models if m != self.model and m != catch_all]
+        rotating: list[str] = []
+        if pool:
+            rotating = [pool[self._rotation % len(pool)]]
+            self._rotation += 1
+        window = [self.model, *rotating]
+        if catch_all in self.fallback_models:
+            window.append(catch_all)
+        return list(dict.fromkeys(window))[:3]
 
     def chat(self, req: ChatRequest, on_token: TokenMeter) -> ChatResponse:
         body: dict[str, Any] = {
@@ -63,6 +91,11 @@ class OpenAICompatProvider:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        models_array = self._models_array()
+        if models_array:
+            body["models"] = models_array
+            body["route"] = "fallback"
+        body.update(self._extra_body)
         start = time.monotonic()
         try:
             resp = self._client.post("/chat/completions", json=body)
@@ -72,22 +105,29 @@ class OpenAICompatProvider:
             raise ProviderError(f"timeout: {e}", status=0, retryable=True) from e
         if resp.status_code >= 400:
             retry_after = resp.headers.get("retry-after")
+            retryable = resp.status_code == 429 or resp.status_code >= 500
+            message = f"HTTP {resp.status_code}: {resp.text[:500]}"
+            if resp.status_code == 429:
+                retryable, message = _classify_rate_limit(resp.text, message)
             raise ProviderError(
-                f"HTTP {resp.status_code}: {resp.text[:500]}",
+                message,
                 status=resp.status_code,
                 retry_after=_parse_retry_after(retry_after),
-                retryable=resp.status_code == 429 or resp.status_code >= 500,
+                retryable=retryable,
             )
         return self._consume_stream(resp, on_token, start)
 
     def _consume_stream(self, resp: httpx.Response, on_token: TokenMeter, start: float) -> ChatResponse:
         text_parts: list[str] = []
         tool_calls: dict[int, dict[str, Any]] = {}
+        reasoning_details: list[Any] = []
+        reasoning_text: str | None = None
         usage = Usage()
         finish_reason = "stop"
         streamed_chars = 0
+        served_model: str | None = None
         try:
-            with resp:
+            try:
                 for line in resp.iter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -98,6 +138,17 @@ class OpenAICompatProvider:
                         chunk = json.loads(data)
                     except json.JSONDecodeError:
                         continue  # tolerate keep-alive/comment lines; recorded via raw
+                    stream_err = chunk.get("error")
+                    if stream_err:  # OpenRouter can fail mid-stream after a 200 header
+                        code = stream_err.get("code")
+                        status = int(code) if str(code).isdigit() else 0
+                        retryable = status == 429 or status >= 500
+                        message = f"mid-stream error: {stream_err.get('message', stream_err)}"
+                        if status == 429:
+                            retryable, message = _classify_rate_limit(json.dumps(stream_err), message)
+                        raise ProviderError(message, status=status, retryable=retryable)
+                    if chunk.get("model"):
+                        served_model = chunk["model"]
                     usage = _merge_usage(usage, chunk.get("usage"))
                     choices = chunk.get("choices") or []
                     if not choices:
@@ -121,6 +172,12 @@ class OpenAICompatProvider:
                                 latency_ms=_ms(start),
                                 raw={"aborted": True},
                             )
+                    rd = delta.get("reasoning_details")
+                    if rd:
+                        reasoning_details.extend(rd if isinstance(rd, list) else [rd])
+                    rt = delta.get("reasoning")
+                    if isinstance(rt, str) and rt:
+                        reasoning_text = (reasoning_text or "") + rt
                     for tc in delta.get("tool_calls") or []:
                         idx = tc.get("index", 0)
                         slot = tool_calls.setdefault(idx, {"id": "", "name": "", "arguments": ""})
@@ -131,6 +188,8 @@ class OpenAICompatProvider:
                             slot["name"] += fn["name"]
                         if fn.get("arguments"):
                             slot["arguments"] += fn["arguments"]
+            finally:
+                resp.close()
         except httpx.TimeoutException as e:
             raise ProviderError(f"stream timeout: {e}", status=0, retryable=True) from e
         except httpx.HTTPError as e:
@@ -142,14 +201,97 @@ class OpenAICompatProvider:
         ]
         if usage.completion_tokens == 0 and (text_parts or calls):
             usage = Usage(usage.prompt_tokens, streamed_chars // _CHARS_PER_TOKEN, estimated=True)
+        reasoning: dict[str, Any] | None = None
+        if reasoning_details:
+            reasoning = {"reasoning_details": reasoning_details}
+        elif reasoning_text:
+            reasoning = {"reasoning": reasoning_text}
         return ChatResponse(
             text="".join(text_parts) or None,
             tool_calls=calls,
             usage=usage,
             finish_reason="tool_calls" if calls else finish_reason,
             latency_ms=_ms(start),
-            raw={"model": self.model, "streamed_chars": streamed_chars},
+            raw={"model": served_model or self.model, "streamed_chars": streamed_chars},
+            model=served_model,
+            reasoning=reasoning,
         )
+
+    def fetch_models_catalog(self) -> list[dict]:
+        """GET /models with a 6h in-memory cache (ADR-0021 discovery + pricing).
+
+        One cached call serves the free-guard, discovery, and pricing lookup.
+        Raises ProviderError (retryable) on transport/parse failure."""
+        cached = _CATALOG_CACHE.get(self._client.base_url.host)
+        if cached and time.monotonic() - cached[0] < _CATALOG_TTL_S:
+            return cached[1]
+        try:
+            resp = self._client.get("/models")
+            resp.raise_for_status()
+            models = resp.json().get("data", [])
+        except (httpx.HTTPError, ValueError) as e:
+            raise ProviderError(f"could not fetch /models: {e}", status=0, retryable=True) from e
+        _CATALOG_CACHE[self._client.base_url.host] = (time.monotonic(), models)
+        return models
+
+    def model_pricing(self, model_id: str, catalog: list[dict]) -> tuple[float, float] | None:
+        """(prompt, completion) $/token for model_id from the catalog, or None."""
+        entry = next((m for m in catalog if m.get("id") == model_id), None)
+        if entry is None:
+            return None
+        pricing = entry.get("pricing") or {}
+        try:
+            return float(pricing.get("prompt", "1")), float(pricing.get("completion", "1"))
+        except (TypeError, ValueError):
+            return None
+
+    def verify_model_free(self) -> tuple[str, str]:
+        """Check OpenRouter pricing for self.model (ADR-0018 free-only guard).
+
+        Returns (status, detail) with status in {"free", "paid", "unknown"}.
+        Missing/unparseable pricing counts as paid (safe default).
+        """
+        try:
+            catalog = self.fetch_models_catalog()
+        except ProviderError as e:
+            return "unknown", str(e)
+        pricing = self.model_pricing(self.model, catalog)
+        if pricing is None:
+            return "unknown", f"model {self.model!r} not found in /models or unparseable pricing"
+        prompt, completion = pricing
+        if prompt == 0 and completion == 0:
+            return "free", "prompt and completion pricing are both $0"
+        return "paid", f"pricing prompt=${prompt}/token, completion=${completion}/token"
+
+    def discover_free_models(self) -> list[str] | None:
+        """Free text->text chat models from the catalog (ADR-0021), or None on failure.
+
+        Filter: :free slug or $0/$0 pricing; output modality must be text (excludes
+        embeddings/rerank/audio); known non-chat ids are excluded by modality alone."""
+        try:
+            catalog = self.fetch_models_catalog()
+        except ProviderError:
+            return None
+        found: list[str] = []
+        for entry in catalog:
+            model_id = entry.get("id") or ""
+            pricing = entry.get("pricing") or {}
+            try:
+                free = model_id.endswith(":free") or (
+                    float(pricing.get("prompt", "1")) == 0 and float(pricing.get("completion", "1")) == 0
+                )
+            except (TypeError, ValueError):
+                free = False
+            if not free:
+                continue
+            arch = entry.get("architecture") or {}
+            outputs = arch.get("output_modalities") or (
+                [arch.get("modality", "").split("->")[-1]] if arch.get("modality") else []
+            )
+            if outputs != ["text"]:  # chat models only — excludes text+audio (music) etc.
+                continue
+            found.append(model_id)
+        return found
 
 
 def _merge_usage(acc: Usage, u: dict[str, Any] | None) -> Usage:
@@ -160,6 +302,42 @@ def _merge_usage(acc: Usage, u: dict[str, Any] | None) -> Usage:
         completion_tokens=u.get("completion_tokens", acc.completion_tokens),
         estimated=False,
     )
+
+
+# Beyond this horizon a rate limit is quota exhaustion, not a transient window:
+# the retry policy cannot plausibly outlast it, so failing fast is the honest answer.
+RATE_LIMIT_RETRY_HORIZON_S = 120.0
+
+
+def _classify_rate_limit(body_text: str, message: str) -> tuple[bool, str]:
+    """Inspect a 429 body for OpenRouter's X-RateLimit-Reset metadata (ms epoch).
+
+    Returns (retryable, message): reset within the horizon -> stay retryable;
+    reset beyond it -> non-retryable with explicit wait-for-reset guidance."""
+    try:
+        err = json.loads(body_text).get("error", {})
+        reset_ms = err.get("metadata", {}).get("headers", {}).get("X-RateLimit-Reset")
+        wait_s = int(reset_ms) / 1000 - time.time() if reset_ms else None
+    except (json.JSONDecodeError, ValueError, TypeError):
+        wait_s = None
+    if wait_s is None or wait_s <= RATE_LIMIT_RETRY_HORIZON_S:
+        return True, message
+    reset_iso = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(int(reset_ms) / 1000))
+    hours = wait_s / 3600
+    guidance = (
+        f"rate-limit quota exhausted; resets at {reset_iso} (in ~{hours:.1f}h) — "
+        "wait for the reset or raise the account limit"
+    )
+    return False, f"{message} [{guidance}]"
+
+
+_CATALOG_TTL_S = 6 * 3600.0
+_CATALOG_CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def clear_models_catalog_cache() -> None:
+    """Test hook: drop the in-memory /models cache (keyed by host)."""
+    _CATALOG_CACHE.clear()
 
 
 def _parse_retry_after(raw: str | None) -> float | None:

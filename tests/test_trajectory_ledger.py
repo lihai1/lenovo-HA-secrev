@@ -115,6 +115,13 @@ def test_quote_with_different_whitespace_passes() -> None:
     assert ok
 
 
+def test_quote_with_json_spacing_and_indentation_passes() -> None:
+    led = GroundednessLedger()
+    led.add_read("package.json", 1, [(1, "{"), (2, '  "name": "x",'), (3, "}")], seq=7)
+    ok, _ = led.verify(Evidence("package.json", 1, 3, '{"name": "x",}'))
+    assert ok
+
+
 def test_unread_file_rejected() -> None:
     led = mk_ledger()
     ok, fb = led.verify(Evidence("auth.py", 1, 2, "x"))

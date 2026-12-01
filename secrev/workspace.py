@@ -187,6 +187,9 @@ class Workspace:
         if not _DIRFD:  # Windows fallback: realpath containment (documented, ADR-0005)
             return self._read_lines_fallback(rel, parts, start_line, end_line)
         fd, nlink_flag = self._open_file_checked(parts)
+        if nlink_flag:
+            os.close(fd)
+            return ReadResult(entries=[], truncated=False, file_lines_total=None, nlink_gt_1=True)
         try:
             data = self._read_all(fd)
         finally:
@@ -229,6 +232,8 @@ class Workspace:
             raise PathRejected("not a regular file (symlinks/FIFOs/devices refused)")
         if st.st_size > MAX_FILE_BYTES:
             raise PathRejected(f"file too large ({st.st_size} bytes, cap {MAX_FILE_BYTES})")
+        if st.st_nlink > 1:
+            return ReadResult(entries=[], truncated=False, file_lines_total=None, nlink_gt_1=True)
         fd = os.open(target, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
         try:
             fst = os.fstat(fd)
@@ -396,7 +401,7 @@ class Workspace:
                 finally:
                     os.close(sub)
                 continue
-            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or st.st_nlink > 1:
                 continue
             if glob and not fnmatch.fnmatch(rel, glob):
                 continue
@@ -437,7 +442,7 @@ class Workspace:
             if len(out) >= max_results or state.truncated:
                 break
             rel = path.relative_to(self.root).as_posix()
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink() or not path.is_file() or path.stat().st_nlink > 1:
                 continue
             if any(part in SKIP_DIRS for part in path.parts):
                 continue

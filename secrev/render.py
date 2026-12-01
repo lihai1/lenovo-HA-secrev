@@ -21,6 +21,8 @@ def render_markdown(report: Report) -> str:
         f"{rm.iterations} iterations, cost ${rm.cost_usd:.4f} of ${rm.budget_usd:.2f} budget, "
         f"outcome: **{rm.outcome}**" + (f" ({rm.stop_detail})" if rm.stop_detail else "") + "*\n"
     )
+    if rm.served_models and rm.served_models != [rm.model]:
+        md.append(f"*Served models (fallback reroute): {', '.join(rm.served_models)}*\n")
 
     md.append("## Project profile\n")
     p = report.project_profile

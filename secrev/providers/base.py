@@ -52,6 +52,11 @@ class ChatResponse:
     finish_reason: str = "stop"  # stop | tool_calls | length | aborted
     latency_ms: int = 0
     raw: dict[str, Any] = field(default_factory=dict)  # provider payload summary
+    # actually-served model from response.model (ADR-0021 fallback may reroute)
+    model: str | None = None
+    # reasoning fields to echo back in assistant history, e.g.
+    # {"reasoning_details": [...]} or {"reasoning": "..."} (OpenRouter, ADR-0018)
+    reasoning: dict[str, Any] | None = None
 
 
 class ProviderError(Exception):

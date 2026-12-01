@@ -14,6 +14,9 @@ from secrev.config import RunConfig
 from secrev.models import Report
 from secrev.orchestrator import Orchestrator, RunResult
 from secrev.providers.fake import FakeProvider, Step, tool_call
+from secrev.tools.fs_tools import build_fs_tools
+from secrev.tools.record_tools import build_record_tools
+from secrev.tools.registry import ToolRegistry
 
 APP_PY = "import os\nSECRET = 'hunter2'\nprint('hi')\n"
 
@@ -122,6 +125,89 @@ def test_completed_run_produces_all_outputs(tmp_path: Path) -> None:
     assert result.report.run_metadata.outcome == "completed"
     # report JSON revalidates against the model
     Report.model_validate_json(result.report_json.read_text())
+
+
+def test_stringified_evidence_coerced_and_recorded(tmp_path: Path) -> None:
+    """ADR-0018 lenient rescue: small models double-encode nested objects as JSON strings."""
+    steps = [
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "record_observation",
+                    {
+                        "title": "Hardcoded secret",
+                        "confidence": "high",
+                        "rationale": "SECRET is a literal in source",
+                        # model quirk: nested object sent as a JSON-encoded string
+                        "evidence": json.dumps(ev("app.py", 2, 2, "SECRET = 'hunter2'")),
+                    },
+                    "c2",
+                )
+            ]
+        ),
+    ]
+    orch, result = run(tmp_path, steps)
+    assert len(result.report.observations) == 1  # rescued, not rejected
+    events = traj_events(result.trajectory_json.with_suffix(".jsonl"))
+    tool_results = [e for e in events if e["type"] == "tool_result"]
+    record_result = next(e for e in tool_results if e["payload"]["name"] == "record_observation")
+    assert record_result["payload"]["ok"] is True
+    assert record_result["payload"]["coerced_args"] == ["evidence"]
+    # observability: sizes logged for every call/result
+    tool_calls = [e for e in events if e["type"] == "tool_call"]
+    assert all(e["payload"]["arguments_chars"] == len(e["payload"]["arguments_raw"]) for e in tool_calls)
+    assert all(isinstance(e["payload"]["result_chars"], int) and e["payload"]["result_chars"] > 0 for e in tool_results)
+
+
+def test_coercion_does_not_rescue_invalid_content(tmp_path: Path) -> None:
+    steps = [
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "record_observation",
+                    {
+                        "title": "x",
+                        "confidence": "high",
+                        "rationale": "y",
+                        # parses as a dict but is missing required fields — must NOT pass
+                        "evidence": json.dumps({"file_path": "app.py"}),
+                    },
+                    "c2",
+                )
+            ]
+        ),
+    ]
+    orch, result = run(tmp_path, steps)
+    assert len(result.report.observations) == 0
+    tool_results = [e for e in traj_events(result.trajectory_json.with_suffix(".jsonl")) if e["type"] == "tool_result"]
+    record_result = next(e for e in tool_results if e["payload"]["name"] == "record_observation")
+    assert record_result["payload"]["ok"] is False
+    assert record_result["payload"]["error_kind"] == "schema_violation"
+
+
+def test_json_looking_string_args_stay_strings(tmp_path: Path) -> None:
+    steps = [
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "finish",
+                    {
+                        "summary": '{"not": "json-evidence"}',
+                        "checked": ["app.py"],
+                        "not_checked": [],
+                        "statement": "done",
+                    },
+                    "c2",
+                )
+            ]
+        ),
+    ]
+    orch, result = run(tmp_path, steps)
+    assert result.outcome == "completed"
+    assert result.report.coverage_notes.summary == '{"not": "json-evidence"}'
 
 
 def test_observation_trajectory_refs_resolve(tmp_path: Path) -> None:
@@ -350,6 +436,82 @@ def test_text_without_tool_call_counts_as_malformed(tmp_path: Path) -> None:
     assert result.outcome == "malformed_output"
 
 
+def test_missing_file_tool_error_does_not_count_as_malformed(tmp_path: Path) -> None:
+    missing = Step(tool_calls=[tool_call("read_file", {"path": "missing.txt"}, "cm")])
+    finish = Step(
+        tool_calls=[
+            tool_call(
+                "finish",
+                {
+                    "summary": "summary text",
+                    "checked": ["missing.txt"],
+                    "not_checked": [],
+                    "statement": "statement text",
+                },
+                "cf",
+            )
+        ]
+    )
+    _, result = run(tmp_path, [missing, missing, missing, finish])
+    assert result.outcome == "completed"
+
+
+def test_state_summary_and_one_shot_compaction(tmp_path: Path) -> None:
+    cfg = mk_cfg(tmp_path, context_tokens=3000)
+    (cfg.workspace / "big.txt").write_text("x" * 1000 + "\n")
+    update = Step(
+        tool_calls=[
+            tool_call(
+                "update_state",
+                {"finished": ["mapped root"], "remaining": ["review app.py"], "notes": "one big file"},
+                "cs",
+            )
+        ]
+    )
+    read = Step(
+        tool_calls=[
+            tool_call(
+                "update_state",
+                {"finished": ["read big.txt"], "remaining": ["review app.py"], "notes": "one big file"},
+                "crs",
+            ),
+            tool_call("read_file", {"path": "big.txt"}, "cr"),
+        ]
+    )
+    finish = Step(
+        tool_calls=[
+            tool_call(
+                "finish",
+                {
+                    "summary": "summary text",
+                    "checked": ["big.txt"],
+                    "not_checked": [],
+                    "statement": "statement text",
+                },
+                "cf",
+            )
+        ]
+    )
+    orch = Orchestrator(cfg, provider=FakeProvider([update, read, read, read, read, finish]))
+    result = orch.run()
+    assert result.outcome == "completed"
+    assert orch.compactions == 1
+    assert orch.messages[1]["content"].startswith("STATE CHECKPOINT")
+    assert "finished: read big.txt" in orch.messages[1]["content"]
+    events = traj_events(tmp_path / "out" / "report.trajectory.jsonl")
+    assert any(e["type"] == "context_compaction" for e in events)
+    assert any(e["type"] == "tool_call" and e["payload"]["name"] == "update_state" for e in events)
+
+
+def test_missing_state_summary_at_compaction_stops(tmp_path: Path) -> None:
+    cfg = mk_cfg(tmp_path, context_tokens=4000)
+    orch = Orchestrator(cfg, provider=FakeProvider([Step(tool_calls=[tool_call("list_dir", {"path": "."}, "c1")])]))
+    orch.messages.append({"role": "user", "content": "x" * 9000})
+    result = orch.run()
+    assert result.outcome == "context_overflow"
+    assert "state summary missing" in result.report.run_metadata.stop_detail
+
+
 # --- runaway loop cap (Req. 5) ----------------------------------------------------
 
 
@@ -427,3 +589,13 @@ def test_context_overflow_stops(tmp_path: Path) -> None:
     _, result = run(tmp_path, [Step(text="never")], context_tokens=50)
     assert result.outcome == "context_overflow"
     assert result.report_md.exists()
+
+
+def test_tool_schemas_inline_pydantic_refs_for_strict_parsers() -> None:
+    registry = ToolRegistry()
+    for spec in [*build_fs_tools(), *build_record_tools()]:
+        registry.register(spec)
+    for schema in registry.schemas():
+        encoded = json.dumps(schema.parameters)
+        assert "$defs" not in encoded
+        assert "$ref" not in encoded

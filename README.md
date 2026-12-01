@@ -11,8 +11,8 @@ secrev --workspace /path/to/repo --out ./report.md --budget 2.00
 ## Quick start
 
 ```bash
-make setup          # uv sync + pull qwen3:8b (native Ollama)
-make ollama         # alternative: run Ollama in Docker with the right context length
+make setup          # uv sync + install Python dependencies
+make ollama         # run Ollama in Docker; local GPU mode prefers qwen3:4b-instruct-secrev
 make run WORKSPACE=tests/fixtures/repos/vuln-flask-app OUT=./samples/run BUDGET=2.00
 ```
 
@@ -24,13 +24,85 @@ Outputs: `report.md`, `report.json` (the source of truth), `report.trajectory.js
 
 - Python 3.12+ with [uv](https://docs.astral.sh/uv/) **or** Docker (see below).
 - An OpenAI-compatible LLM endpoint. Default: Ollama at `http://localhost:11434/v1` with
-  `qwen3:8b` pulled. **Ollama must run with `OLLAMA_CONTEXT_LENGTH=32768`** — its default
-  context is far smaller and the `/v1` endpoint cannot raise it per request. The
-  `make ollama` target does this for you (Docker, CPU-only; add `--gpus=all` yourself if
-  the NVIDIA container toolkit is installed).
+  `qwen3:8b` pulled. **Ollama's context length must be set explicitly** — its default is
+  far smaller and the `/v1` endpoint cannot raise it per request. `make ollama` uses
+  `OLLAMA_CONTEXT_LENGTH=32768` for the CPU/default path and runs Docker CPU-only; add
+  `--gpus=all` yourself if the NVIDIA container toolkit is installed. For the 8 GB GPU
+  integration path, use the lower values in the next section.
 - Any other provider: set `SECREV_BASE_URL`, `SECREV_API_KEY`, `SECREV_MODEL`
   (OpenRouter, OpenAI, Gemini's OpenAI-compatible endpoint, vLLM, LM Studio all work).
 - API key goes in `SECREV_API_KEY` (env var only; never written to disk or trajectory).
+
+### OpenRouter (ADR-0018)
+
+A `.env` file in the current directory is loaded automatically as **fallback only**
+(real environment variables win, CLI args win over both). `.env` is gitignored —
+never commit a real key.
+
+```bash
+export OPENROUTER_API_KEY=sk-or-...        # required; never hardcoded or logged
+make run PROVIDER=openrouter WORKSPACE=tests/fixtures/repos/vuln-flask-app OUT=./samples/openrouter BUDGET=0.00
+# or directly:
+uv run secrev --provider openrouter --workspace … --out … --budget 0.00
+```
+
+- Preset sets `base_url=https://openrouter.ai/api/v1` and reads `OPENROUTER_API_KEY`.
+- Default model: `baidu/ernie-5.5-flash-preview:free` (configurable via `--model` /
+  `SECREV_MODEL`). **Free-only guard:** the run aborts (exit 2) if the selected model's
+  OpenRouter pricing is non-zero; set `SECREV_ALLOW_PAID=1` to override. If pricing
+  cannot be fetched, the run continues with a warning.
+- Optional attribution headers: `SECREV_HTTP_REFERER`, `SECREV_X_TITLE`.
+- Optional sampling params: `SECREV_TEMPERATURE`, `SECREV_TOP_P`, `SECREV_REASONING`
+  (JSON, e.g. `'{"effort": "low"}'`), `SECREV_RESPONSE_FORMAT` (JSON).
+- `reasoning_details` returned by the model are preserved in the assistant message
+  history across turns and recorded in the trajectory.
+- Retry/backoff for 429/5xx is handled by the existing `RetryPolicy` (honors `Retry-After`).
+- **Free-model fallback chain (ADR-0021):** requests carry `models` + `route: "fallback"`
+  so OpenRouter reroutes on rate limits or congestion (array capped at 3: primary, one
+  rotating free model, the `openrouter/free` router). Chain: preferred list (override
+  with `OPENROUTER_PREFERRED_FREE_MODELS`) + discovered free models from `/models`
+  (cached 6h) + catch-all. An explicit `--model`/`SECREV_MODEL` **heads** the chain;
+  `SECREV_FREE_FALLBACK=0` disables it. The actually-served model is recorded in the
+  trajectory and the report's run metadata. Note: OpenRouter's free tier is 50
+  requests/day **account-wide** — the chain cannot extend that.
+- **Provider rotation (ADR-0022):** `SECREV_PROVIDER_ROTATION=gemini,local` — on a
+  terminal provider failure (e.g. daily quota spent) the run switches to the next
+  provider and continues: same messages, records, and budget. Gemini mode: native
+  google-genai SDK, `GEMINI_API_KEY`, default `gemini-2.5-flash`; set
+  `SECREV_PRICE_IN_PER_MTOK`/`SECREV_PRICE_OUT_PER_MTOK` for accurate budget accounting
+  (warned if unset). Provider selection env: `SECREV_PROVIDER_MODE` (renamed from
+  `SECREV_PROVIDER`).
+- Verify: `make test-openrouter` (live; **fails** if `OPENROUTER_API_KEY` is unset —
+  deliberate choice, so misconfiguration is loud). Note `make test-live` also runs this
+  test and therefore requires the key.
+
+### GPU memory fit (qwen3:4b on an 8 GB GPU)
+
+Full calculation and options: [docs/gpu-vram-report.md](docs/gpu-vram-report.md).
+On the measured GTX 1080 (8192 MiB total, 5414 MiB free at measurement time),
+`qwen3:4b` does **not** fit the current 32k fp16-context configuration: about
+7757.6 MiB is required. It fits comfortably at 8k context (about 4301.6 MiB,
+~1112 MiB headroom); 16k fp16 is borderline impossible with the measured free memory,
+while 16k with q8 KV cache fits in roughly the same memory as 8k fp16 but needs live
+quality validation.
+
+Recommended integration-test configuration for this GPU:
+
+```bash
+OLLAMA_CONTEXT_LENGTH=8192   # restart the Ollama server with this
+SECREV_CONTEXT_TOKENS=8192   # orchestrator-side guard
+```
+
+The small fixtures fit that context even if read once end-to-end (`boring-lib` ~2515,
+`node-express-api` ~2685, `vuln-flask-app` ~2882 estimated tokens including fixed prompt
+and tool schemas). `adversarial-repo` is deliberately too large for whole-repo ingestion
+(~35k estimated tokens even before assistant overhead), so it exercises selective reading
+and the context guard. Reproduce or refresh the estimate with:
+
+```bash
+make preflight-cost WORKSPACE=tests/fixtures/repos/vuln-flask-app \
+  PREFLIGHT_ARGS='--model qwen3:4b --gpu-free-mib 5414 --json'
+```
 
 ### Docker (grader path)
 
@@ -93,12 +165,14 @@ complete trajectory, never a stack trace.
 
 - **bubblewrap/Landlock sandbox** for the bare `uv run` path: specified (ADR-0005), not
   built. Docker path has kernel enforcement; the bare path relies on the in-process checks.
-- **Hardlinks** to outside files are flagged in tool output, not refused.
+- **Hardlinks** to outside files are visibly flagged and their contents are redacted from tool output; POSIX hardlink metadata alone cannot always prove whether the target is outside the workspace.
 - **Windows**: no `dir_fd` → falls back to validation + realpath (no `O_NOFOLLOW`).
 - **Token estimate** (`chars/3`) is a heuristic; reservation is conservative by design.
 - **No parallel exploration, sub-agents, or response caching.**
-- Live-mode tests were run against Ollama in Docker (CPU); GPU was not available in the
-  build environment (no NVIDIA container toolkit), so latency is CPU-bound.
+- Live-mode local tests target Ollama in Docker on the GTX 1080 with
+  `qwen3:4b-instruct-secrev` (8k context, `use_mmap=false`). They require majority VRAM
+  residency, observed GPU utilization, final report files, and completion within 5 minutes
+  per fixture. Ollama/llama.cpp prompt-cache state saving can still add unpredictable latency.
 - The assignment's "pinned repository" was not included in the brief we received; sample
   runs use the bundled fixtures (`samples/`). `samples/scripted-*/` are deterministic
   pipeline demos produced by the scripted provider (`scripts/make_samples.py`) — the
@@ -107,11 +181,11 @@ complete trajectory, never a stack trace.
 
 ## With another week
 
-1. Working-memory + elision context strategy (cut prompt tokens ~60–80%).
+1. Richer working-memory compaction beyond the current one-shot typed-state checkpoint.
 2. bubblewrap/Landlock for the bare `uv run` path.
 3. `regex` package with true per-match timeouts for `search`.
 4. Refuse (not just flag) hardlinked files, behind a policy flag.
-5. Native Ollama provider for per-request `num_ctx`.
+5. Verify the same GPU behavior on the latest Ollama image; current live evidence is from the locally available 0.33.3 runtime.
 6. Verified paraphrase checks for `description`/`rationale` prose.
 
 ## Tests
@@ -131,8 +205,9 @@ with prompt injection + symlinks/FIFO/hardlink created at test time).
 
 ## Submission note
 
-Hours spent: ~8. Provider/model: Ollama (Docker, CPU) — `qwen3:4b` (2.5 GB) and
-`qwen3:8b` (5.2 GB) both pulled and ready; the real-model sample run is the one remaining
-step (next session). Cost: $0.00. Samples in `samples/` include report.md, report.json,
+Hours spent: ~8. Provider/model: local Ollama in Docker on GTX 1080 —
+`qwen3:4b-instruct-secrev` (8k context, no mmap) is the GPU path under active work: three of
+four fixtures pass the strict live assertions, `vuln-flask-app` does not yet (see AGENTS.md §9).
+Cost: $0.00. Samples in `samples/` include report.md, report.json,
 both trajectory files and a cost line. See `docs/extension-memo.md` and
 `docs/reflection.md`.

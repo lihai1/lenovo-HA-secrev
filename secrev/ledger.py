@@ -19,7 +19,12 @@ _WS = re.compile(r"\s+")
 
 
 def normalize(text: str) -> str:
-    return _WS.sub(" ", text).strip()
+    """Whitespace-insensitive comparison for verbatim quotes.
+
+    Collapsing alone rejected valid quotes around JSON/indentation boundaries; removing
+    all whitespace still requires the same contiguous non-whitespace characters.
+    """
+    return _WS.sub("", text)
 
 
 @dataclass(frozen=True)

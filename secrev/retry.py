@@ -45,7 +45,12 @@ class RetryPolicy:
                 last = e
                 if not e.retryable or attempt == self.max_attempts:
                     raise
-                wait = e.retry_after if e.retry_after is not None else self._jittered(attempt)
+                if e.retry_after is not None:
+                    wait = e.retry_after
+                elif e.status == 429:
+                    wait = self._rate_limit_wait(attempt)
+                else:
+                    wait = self._jittered(attempt)
                 if not can_afford():
                     raise ProviderError(f"budget exhausted before retry: {e}", status=e.status, retryable=False) from e
                 if on_retry is not None:
@@ -56,3 +61,10 @@ class RetryPolicy:
     def _jittered(self, attempt: int) -> float:
         raw = min(self.cap_s, self.base_s * (2 ** (attempt - 1)))
         return self._rng.uniform(0, raw)  # full jitter
+
+    def _rate_limit_wait(self, attempt: int) -> float:
+        """429 without Retry-After: rate windows are typically per-minute, so
+        second-scale backoff burns all attempts before the window resets.
+        Scale linearly toward the cap with a floor that keeps early retries cheap."""
+        raw = min(self.cap_s, 15.0 * attempt)
+        return self._rng.uniform(5.0, raw)

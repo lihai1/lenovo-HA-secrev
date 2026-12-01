@@ -1,30 +1,29 @@
-.PHONY: setup sync test test-live lint schemas run docker-build docker-run ollama clean
+.PHONY: setup sync test test-live test-openrouter lint schemas run docker-build docker-run ollama preflight-cost clean
 
 UV ?= $(HOME)/.local/bin/uv
 WORKSPACE ?= tests/fixtures/repos/vuln-flask-app
 OUT ?= ./samples/run
 BUDGET ?= 2.00
+PROVIDER ?= local
+OLLAMA_IMAGE ?= ollama/ollama:latest
+OLLAMA_CONTEXT_LENGTH ?= 8192
 
 sync:
 	$(UV) sync
 
-setup: sync
-	ollama pull qwen3:8b
-	@echo "NOTE: Ollama must run with OLLAMA_CONTEXT_LENGTH=32768 (see README)."
+setup: sync ollama
 
 ollama:
-	docker rm -f ollama 2>/dev/null || true
-	docker run -d --name ollama -p 11434:11434 -v ollama:/root/.ollama \
-	  -e OLLAMA_CONTEXT_LENGTH=32768 ollama/ollama
-	@sleep 5
-	docker exec ollama ollama pull qwen3:8b
-	@echo "Ollama ready on http://localhost:11434 (CPU-only; add --gpus=all if the NVIDIA container toolkit is installed)."
+	@OLLAMA_IMAGE=$(OLLAMA_IMAGE) OLLAMA_CONTEXT_LENGTH=$(OLLAMA_CONTEXT_LENGTH) ./scripts/ensure_ollama.sh
 
 test:
 	$(UV) run pytest --llm=fake
 
-test-live:
-	$(UV) run pytest --llm=live -m live
+test-live: ollama
+	$(UV) run pytest --llm=local -m live
+
+test-openrouter:
+	$(UV) run pytest --llm=openrouter tests/test_integration.py tests/test_openrouter_live.py
 
 lint:
 	$(UV) run ruff check .
@@ -34,7 +33,10 @@ schemas:
 	$(UV) run python -m secrev.schemas_gen
 
 run:
-	$(UV) run secrev --workspace $(WORKSPACE) --out $(OUT).md --budget $(BUDGET)
+	$(UV) run secrev --workspace $(WORKSPACE) --out $(OUT).md --budget $(BUDGET) --provider $(PROVIDER)
+
+preflight-cost:
+	@$(UV) run python -m tests.tools.preflight_cost --workspace $(WORKSPACE) $(PREFLIGHT_ARGS)
 
 docker-build:
 	docker build -t secrev .

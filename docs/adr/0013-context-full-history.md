@@ -1,6 +1,6 @@
 # ADR-0013: Context strategy — full history, bounded
 
-**Status:** Accepted
+**Status:** Superseded by ADR-0020 for runs that reach the 70% compaction trigger.
 
 ## Options considered
 - **Full history** (chosen) — simplest, model sees everything; prompt cost grows ~O(n²)

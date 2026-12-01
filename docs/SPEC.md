@@ -29,13 +29,13 @@ observations, precision over recall.
 | Language / runtime | Python 3.12, `uv` | [0001](adr/0001-python-uv.md) |
 | Agent loop | **Hand-rolled orchestrator**; pydantic v2 for validation, httpx for HTTP. No agent framework | [0002](adr/0002-hand-rolled-loop.md) |
 | LLM / model | Ollama self-hosted, **`qwen3:8b`**, $0 | [0003](adr/0003-ollama-qwen3.md) |
-| Provider abstraction | `Provider` protocol; **one** `OpenAICompatProvider` (Ollama `/v1`, OpenRouter, OpenAI, Gemini) + `FakeProvider` | [0004](adr/0004-provider-abstraction.md) |
+| Provider abstraction | `Provider` protocol; `OpenAICompatProvider` (Ollama `/v1`, OpenRouter) + `GeminiProvider` (native google-genai SDK) + `FakeProvider` | [0004](adr/0004-provider-abstraction.md), [0022](adr/0022-provider-modes-gemini-rotation.md) |
 | Read-only enforcement | L1 realpath containment + **fd-based `O_NOFOLLOW` safe-open** + Docker `:ro`; bubblewrap = documented gap | [0005](adr/0005-readonly-enforcement.md) |
 | Schema validation | Pydantic models = source of truth; hand-written validate-and-retry | [0006](adr/0006-schema-validation.md) |
 | Trajectory | **JSONL append** (crash-safe) + `trajectory.json` emitted at run end | [0007](adr/0007-trajectory-format.md) |
 | Packaging | `uv run` + Docker; Makefile entry points | [0008](adr/0008-packaging.md) |
 | Extension memo | Scanner triage + Security review preparation | [0009](adr/0009-extension-stages.md) |
-| Tests | Contract tests + fixture-repo integration suite, `--llm=fake\|live` | [0010](adr/0010-test-scope.md) |
+| Tests | Contract tests + fixture-repo integration suite, `--llm=fake\|local\|openrouter\|gemini` | [0010](adr/0010-test-scope.md), [0022](adr/0022-provider-modes-gemini-rotation.md) |
 | Budget stop | **Reserve worst-case pre-dispatch + clamp `max_tokens` + abort stream mid-call** | [0011](adr/0011-budget-hard-stop.md) |
 | Report assembly | **Incremental `record_*` tools**; grounding = **range containment + verbatim quote check** | [0012](adr/0012-incremental-records-grounding.md) |
 | Context strategy | **Full history**, bounded by per-tool output caps + context-overflow guard | [0013](adr/0013-context-full-history.md) |
@@ -120,6 +120,7 @@ class ChatResponse:
     finish_reason: str  # stop | tool_calls | length | aborted
     latency_ms: int
     raw: dict  # provider payload summary for trajectory
+    reasoning: dict | None  # reasoning fields to echo back in assistant history
 ```
 
 `OpenAICompatProvider` config: `SECREV_BASE_URL` (default `http://localhost:11434/v1`),
@@ -128,6 +129,44 @@ class ChatResponse:
 with `stream_options.include_usage`; assembles tool-call argument deltas; closes the
 connection when `on_token` returns False. Raises `ProviderError(status, retry_after,
 retryable)` — the retry policy, not the provider, decides.
+
+Provider modes (`SECREV_PROVIDER_MODE`, renamed from `SECREV_PROVIDER`; ADR-0018/0022):
+`local` (default; the config above), `openrouter` — base URL
+`https://openrouter.ai/api/v1`, key from `OPENROUTER_API_KEY`
+(required), optional `HTTP-Referer`/`X-Title` headers via `SECREV_HTTP_REFERER` /
+`SECREV_X_TITLE`, default model `baidu/ernie-5.5-flash-preview:free`. Free-only guard:
+the run aborts (exit 2) if the selected model's OpenRouter pricing is non-zero unless
+`SECREV_ALLOW_PAID=1`; if pricing cannot be fetched it warns and continues. The real
+pricing fetched at startup (one cached `/models` call) feeds budget accounting.
+`reasoning_details`/`reasoning` deltas are captured and echoed back in the assistant
+message history on subsequent turns. Optional sampling params via env:
+`SECREV_TEMPERATURE`, `SECREV_TOP_P`, `SECREV_REASONING` (JSON), `SECREV_RESPONSE_FORMAT`
+(JSON).
+
+`gemini` mode (ADR-0022): native `google-genai` SDK behind the same `Provider`
+protocol — streaming, function calling, usage, thought capture, served-model capture.
+Key from `GEMINI_API_KEY` (fail-loud); default model `gemini-2.5-flash` (configurable).
+No free-only guard and no pricing API: selecting gemini is the paid consent; budget
+pricing from `SECREV_PRICE_IN_PER_MTOK`/`SECREV_PRICE_OUT_PER_MTOK` (warn when unset).
+
+Free-model fallback chain (ADR-0021): the request carries `models` + `route: "fallback"`
+so OpenRouter reroutes on rate limits or congestion. OpenRouter caps the array at 3
+entries, so each turn sends a window of `[primary, one rotating free model,
+openrouter/free]`, rotating per turn. An explicit model (`--model`/`SECREV_MODEL`)
+heads the chain (exempt from the free-only guard — choosing it is the consent); the
+fallback portion behind it stays free-only. Chain = preferred list
+(`OPENROUTER_PREFERRED_FREE_MODELS`, default verified live, ernie first) + discovered
+free text→text models from `/models` (6h cache) + the `openrouter/free` router as
+catch-all; every entry must price at $0 (paid → exit 2, missing from `/models` → dropped
+with a warning). `SECREV_FREE_FALLBACK=0` disables the chain. The actually-served model
+is recorded per call in the trajectory and as `run_metadata.served_models` in the report.
+
+Provider rotation (ADR-0022): `SECREV_PROVIDER_ROTATION` (comma-separated provider
+modes, e.g. `gemini,local`) — on a terminal provider failure the orchestrator switches
+to the next provider (per-provider key/base URL/default model), emits a
+`provider_switch` trajectory event, and continues the run: messages, records, ledger,
+and budget spend persist. Unset → single provider. With rotation configured, budget
+prices are the worst case across the rotation's providers.
 
 ### 3.4 Tools
 
@@ -157,8 +196,8 @@ accepted only if:
 
 1. `[line_start, line_end]` is **fully contained** in intervals the agent actually received
    for that file (via `read_file` or `search`), and
-2. `quote` (3–300 chars) appears **verbatim** in those lines after whitespace
-   normalization.
+2. `quote` (3–300 chars) appears **verbatim** in those lines after whitespace-
+   insensitive normalization (all whitespace is ignored for comparison).
 
 Rejections return a validator-style error naming the fix ("read app.py lines 40–55
 first" / "quote not found in lines 40–55"). Each accepted record stores
@@ -209,7 +248,17 @@ Built end-to-end:
 1. **Retry with backoff** on 429, 500–504, connect errors, read timeouts: exponential
    (base 1 s, ×2, cap 30 s) with full jitter; `Retry-After` (seconds or HTTP-date)
    honored; max 5 attempts; each attempt → `llm_retry` event. Exhaustion →
-   `provider_failure` outcome with partial report.
+   `provider_failure` outcome with partial report. Rate limiting gets dedicated
+   handling: an explicit `Retry-After` always wins; otherwise a 429 backs off on a
+   per-minute-window scale (5–15 s minimum, growing toward the cap) instead of the
+   second-scale 5xx backoff that would burn all attempts inside one rate window.
+   Error objects embedded in the SSE stream after a 200 header (an OpenRouter
+   behavior) are detected mid-stream and raised as retryable `ProviderError` for
+   429/5xx — a truncated stream is never mistaken for a valid completion.
+   Quota exhaustion is distinguished from transient windows: when a 429 body
+   carries `X-RateLimit-Reset` metadata more than 120 s in the future, the error
+   is non-retryable and its message names the reset time — failing fast and
+   honestly beats burning minutes retrying a quota that cannot reset in time.
 2. **Runaway guard:** `--max-iterations` (default 30) and `--max-wall-seconds`
    (default 900) → `iteration_cap` / `timeout`.
 
@@ -231,7 +280,11 @@ exceptions as `internal_error` and still writes outputs).
 Boundaries with validate-and-retry (validator error fed back, model retries in the next
 turn):
 
-1. **Tool-call arguments** — every tool, via its args model.
+1. **Tool-call arguments** — every tool, via its args model. Strict-first: on a
+   validation failure, string arguments that parse as JSON objects/arrays are coerced
+   to their parsed form and re-validated (small models double-encode nested objects);
+   the coerced keys are recorded in the trajectory (`coerced_args`). Content
+   strictness is untouched — grounding and schema checks run on the coerced value.
 2. **Report/observation objects** — `record_*` and `finish` are the report, built
    incrementally; each is schema- and grounding-validated at call time. The assembled
    `Report` is validated again before write (a failure there is our bug → `internal_error`).
@@ -262,8 +315,12 @@ Event: `{seq, parent_seq, ts, type, payload}`. Types: `run_start`, `llm_request`
 `stop`, `run_end`. `llm_request` stores only **new** messages since the previous request
 plus total message count and a sha256 of the full prompt (full history is
 reconstructable without O(n²) duplication). `llm_response` stores text, raw tool calls,
-usage, latency_ms, cost_usd, finish_reason. `tool_result` stores result (truncated copy
-≤4 KB), error, validator message, ledger delta, accepted record id.
+usage, latency_ms, cost_usd, finish_reason, reasoning. `tool_call` stores the raw
+arguments plus `arguments_chars`. `tool_result` stores result (truncated copy ≤4 KB),
+`result_chars` (full size before truncation), error kind, validator message, accepted
+record id, and `coerced_args` when the lenient stringified-JSON rescue fired (ADR-0018).
+`llm_retry` stores attempt, status, error (the retry reason), retryable flag, and wait.
+Terminal provider failures are captured in the `stop` event detail (status + message).
 
 ### 3.12 Context (ADR-0013)
 
@@ -297,8 +354,11 @@ waste budget, which is capped.
 secrev --workspace PATH        required, existing directory
        --out PATH              required, Markdown output; JSON + trajectory alongside
        --budget FLOAT          required, USD hard cap (≥0)
-       [--model NAME]          default $SECREV_MODEL or qwen3:8b
-       [--base-url URL]        default $SECREV_BASE_URL or http://localhost:11434/v1
+       [--provider NAME]       local (default) | openrouter | gemini; default $SECREV_PROVIDER_MODE
+       [--model NAME]          default $SECREV_MODEL or provider preset default
+       [--base-url URL]        default $SECREV_BASE_URL or provider preset default
+       [--auto-select-model]   GPU/VRAM auto-select of a local Ollama model ($SECREV_AUTO_SELECT_MODEL=1);
+                               local provider only — config error with provider=openrouter
        [--max-iterations N]    default 30
        [--max-wall-seconds N]  default 900
        [--max-tokens N]        per-call completion cap, default 2048
@@ -306,8 +366,13 @@ secrev --workspace PATH        required, existing directory
 
 Outputs: `report.md`, `report.json`, `report.trajectory.jsonl`, `report.trajectory.json`.
 Exit codes: 0 completed, 3 degraded (partial report written), 2 config error.
-Env: `SECREV_BASE_URL`, `SECREV_API_KEY`, `SECREV_MODEL`, `SECREV_PRICE_IN_PER_MTOK`,
-`SECREV_PRICE_OUT_PER_MTOK`, `SECREV_CONTEXT_TOKENS`.
+Env: `SECREV_PROVIDER`, `SECREV_BASE_URL`, `SECREV_API_KEY`, `SECREV_MODEL`,
+`SECREV_PRICE_IN_PER_MTOK`, `SECREV_PRICE_OUT_PER_MTOK`, `SECREV_CONTEXT_TOKENS`,
+`SECREV_AUTO_SELECT_MODEL`; OpenRouter preset (ADR-0018): `OPENROUTER_API_KEY`,
+`SECREV_ALLOW_PAID`, `SECREV_HTTP_REFERER`, `SECREV_X_TITLE`, `SECREV_TEMPERATURE`,
+`OPENROUTER_PREFERRED_FREE_MODELS`, `SECREV_FREE_FALLBACK`, `SECREV_PROVIDER_MODE`,
+`SECREV_PROVIDER_ROTATION`, `GEMINI_API_KEY`,
+`SECREV_TOP_P`, `SECREV_REASONING`, `SECREV_RESPONSE_FORMAT`.
 
 ## 6. Test fixtures (ADR-0010)
 
@@ -320,10 +385,18 @@ Env: `SECREV_BASE_URL`, `SECREV_API_KEY`, `SECREV_MODEL`, `SECREV_PRICE_IN_PER_M
 | `boring-lib` | small pure library → expected 0 observations, honest coverage notes |
 | `adversarial-repo` | prompt-injection comment, huge file, binary file; symlinks (→`/etc`, →`..`), FIFO, hardlink **created at test time** by a conftest builder (archives can't carry them reliably) |
 
-One suite, two modes: `pytest --llm=fake` (default; scripted transcripts in
-`tests/fixtures/scripts/<fixture>.json`, exact assertions) and `pytest --llm=live`
-(real Ollama; invariant assertions only: schema-valid, every evidence grounded, no path
-escape, outcome recorded, refs resolve).
+One suite, four modes: `pytest --llm=fake` (default; scripted transcripts in
+`tests/fixtures/scripts/<fixture>.json`, exact assertions), `pytest --llm=local`
+(`make test-live`; real Ollama, GPU residency/utilization evidence),
+`pytest --llm=openrouter` (`make test-openrouter`; the same fixture suite plus the
+OpenRouter verification test against the free-tier default model), and
+`pytest --llm=gemini` (`make test-gemini`; same invariants via the Gemini provider).
+Live modes assert invariants only: schema-valid report, every evidence grounded
+(re-verified against the files), no path escape, trajectory refs resolve, outcome
+`completed`. OpenRouter/gemini modes **fail** when their key (`OPENROUTER_API_KEY` /
+`GEMINI_API_KEY`) is unset — deliberate, so misconfiguration is loud. Provider rotation
+applies in tests too: with `SECREV_PROVIDER_ROTATION` set, a quota-dead provider hands
+the run to the next one and the strict `completed` assertion still holds.
 
 Sample run deliverable: the assignment's pinned repo was not provided in the brief; the
 submission includes a run against the pinned repo once known plus a run against

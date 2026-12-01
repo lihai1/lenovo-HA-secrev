@@ -170,3 +170,26 @@ def test_on_retry_callback_fires(no_sleep: _Both) -> None:
     flaky = Flaky([ProviderError("429", status=429, retry_after=1.0, retryable=True)])
     no_sleep.policy.call(flaky, on_retry=lambda a, e, w: events.append((a, e.status, w)))
     assert events == [(1, 429, 1.0)]
+
+
+def test_retry_429_without_retry_after_uses_scaled_window(no_sleep: _Both) -> None:
+    """Free-tier rate windows are per-minute; 429 backoff must exceed second-scale waits."""
+    flaky = Flaky([ProviderError("429", status=429, retryable=True)] * 3)
+    resp = no_sleep.policy.call(flaky)
+    assert resp.text == "ok"
+    assert len(no_sleep.waits) == 3
+    # every wait has a floor of 5s — plainly above the 1s exponential used for 5xx
+    assert all(5.0 <= w <= 30.0 for w in no_sleep.waits)
+    # first wait is distinctly larger than the second-scale 5xx backoff
+    flaky5xx = Flaky([ProviderError("503", status=503, retryable=True)])
+    waits5xx: list[float] = []
+    policy5xx = RetryPolicy(sleep=waits5xx.append, rng=__import__("random").Random(42))
+    policy5xx.call(flaky5xx)
+    assert min(no_sleep.waits) > max(waits5xx)
+
+
+def test_retry_429_retry_after_still_honored(no_sleep: _Both) -> None:
+    """An explicit Retry-After beats the scaled 429 window."""
+    flaky = Flaky([ProviderError("429", status=429, retry_after=42.0, retryable=True)])
+    no_sleep.policy.call(flaky)
+    assert no_sleep.waits == [42.0]

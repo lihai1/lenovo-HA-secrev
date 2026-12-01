@@ -43,7 +43,10 @@ def _accept(ctx: ToolContext, record: BaseModel, accept_fn) -> ToolOutput:
             ok=False,
             error_kind="ungrounded",
             model_text=(
-                f"ERROR: citation not grounded — {fb} Read the cited lines with read_file first, then record again."
+                f"ERROR: citation not grounded — {fb} Copy the exact contiguous text from the cited "
+                "lines; do not add or remove quote characters. Tool-call JSON escaping is handled by "
+                "the transport, so the decoded quote must contain no backslashes that are absent from "
+                "the source. Do not repeat the identical failed call."
             ),
         )
     rid = accept_fn(ctx.records, record, ctx.seq)

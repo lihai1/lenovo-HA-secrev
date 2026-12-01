@@ -160,10 +160,11 @@ def test_fifo_rejected(ws: Workspace) -> None:
         ws.read_lines("fifo")
 
 
-def test_hardlink_flagged_not_refused(ws: Workspace) -> None:
+def test_hardlink_content_redacted(ws: Workspace) -> None:
     res = ws.read_lines("hardlink_out")
     assert res.nlink_gt_1 is True
-    assert res.entries[0] == (1, "TOP SECRET")
+    assert res.entries == []
+    assert "TOP SECRET" not in str(res.entries)
 
 
 def test_binary_rejected(tree: Path) -> None:

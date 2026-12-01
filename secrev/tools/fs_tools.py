@@ -35,6 +35,15 @@ def read_file(args, ctx: ToolContext) -> ToolOutput:
         res = ctx.workspace.read_lines(args.path, start_line=args.start_line, end_line=args.end_line)
     except PathRejected as e:
         return ToolOutput(ok=False, error_kind="path_rejected", model_text=f"ERROR: {e}")
+    if res.nlink_gt_1 and not res.entries:
+        return ToolOutput(
+            ok=False,
+            error_kind="hardlink_redacted",
+            model_text=(
+                f"ERROR: content redacted for {args.path}: file has multiple hard links "
+                "(possible outside-workspace hardlink). Choose a different file."
+            ),
+        )
     if not res.entries:
         return ToolOutput(
             ok=False,

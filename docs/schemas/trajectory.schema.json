@@ -46,6 +46,7 @@
             "tool_call",
             "tool_result",
             "budget_event",
+            "context_compaction",
             "stop",
             "run_end"
           ],
@@ -117,6 +118,24 @@
         "price_out_per_mtok": {
           "title": "Price Out Per Mtok",
           "type": "number"
+        },
+        "local_mode": {
+          "default": false,
+          "title": "Local Mode",
+          "type": "boolean"
+        },
+        "local_runtime": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Local Runtime"
         },
         "secrev_version": {
           "default": "0.1.0",

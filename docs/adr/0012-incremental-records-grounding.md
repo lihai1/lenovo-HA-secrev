@@ -16,7 +16,7 @@ one monolithic `finish(attack_surface={...})` payload and an overlap-only citati
   `record_secrets_handling`, `record_dependency_posture`, `record_observation` (≤5),
   `finish(summary, checked, not_checked, statement)`.
 - Every evidence item `{file_path, line_start, line_end, quote}` must be fully contained
-  in ranges the agent received, and `quote` must appear verbatim (whitespace-normalized)
+  in ranges the agent received, and `quote` must appear verbatim (whitespace-insensitively normalized)
   in those lines. Rejections are fed back with the fix.
 - `GroundednessLedger` stores per-file merged intervals, the line text, and the
   `tool_result` seq that supplied each interval → `trajectory_refs`.

@@ -24,6 +24,7 @@ EVENT_TYPES = (
     "tool_call",
     "tool_result",
     "budget_event",
+    "context_compaction",
     "stop",
     "run_end",
 )
@@ -46,6 +47,8 @@ class TrajectoryHeader(BaseModel):
     max_tokens: int
     price_in_per_mtok: float
     price_out_per_mtok: float
+    local_mode: bool = False
+    local_runtime: dict[str, Any] | None = None
     secrev_version: str = "0.1.0"
 
 
@@ -65,6 +68,7 @@ class TrajectoryEvent(BaseModel):
         "tool_call",
         "tool_result",
         "budget_event",
+        "context_compaction",
         "stop",
         "run_end",
     ]

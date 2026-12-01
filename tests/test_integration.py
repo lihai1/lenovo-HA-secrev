@@ -1,9 +1,10 @@
-"""Integration suite over fixture repos, two modes (ADR-0010): --llm=fake|live.
+"""Integration suite over fixture repos, three modes (ADR-0010): --llm=fake|local|openrouter.
 
 fake (default, `make test`): scripted FakeProvider transcripts; exact assertions.
-live (`make test-live`, marker `live`): real Ollama; invariant assertions only —
-schema-valid report, every evidence grounded (re-verified against the files),
-no path escape, trajectory refs resolve.
+local (`make test-live`): real Ollama with GPU residency/utilization evidence.
+openrouter (`make test-openrouter`): real OpenRouter free-tier model.
+Live modes: invariant assertions only — schema-valid report, every evidence grounded
+(re-verified against the files), no path escape, trajectory refs resolve, outcome completed.
 """
 
 from __future__ import annotations
@@ -11,12 +12,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import threading
+import time
 from pathlib import Path
 
-import httpx
 import pytest
 
-from secrev.config import RunConfig
+from secrev.config import DEFAULT_OPENROUTER_MODEL, OPENROUTER_BASE_URL, RunConfig
+from secrev.local_runtime import query_gpu_utilization, running_model_residency
 from secrev.models import Report
 from secrev.orchestrator import Orchestrator
 from secrev.providers.fake import FakeProvider, Step, tool_call
@@ -25,6 +28,36 @@ from secrev.workspace import Workspace
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "repos"
 SCRIPTS_DIR = Path(__file__).parent / "fixtures" / "scripts"
 FIXTURES = ["adversarial-repo", "boring-lib", "node-express-api", "vuln-flask-app"]
+LIVE_MAX_WALL_SECONDS = 300
+GPU_UTILIZATION_THRESHOLD = 20
+GPU_UTILIZATION_MIN_SAMPLES = 3
+GPU_MIN_VRAM_RATIO = 0.5
+
+pytestmark = pytest.mark.live
+
+
+class GpuUtilizationSampler:
+    def __init__(self, interval_seconds: float = 0.5) -> None:
+        self.interval_seconds = interval_seconds
+        self.samples: list[int] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def __enter__(self) -> GpuUtilizationSampler:
+        self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:  # noqa: ANN001
+        self._stop.set()
+        self._thread.join(timeout=2)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            values = [v for v in query_gpu_utilization() if v is not None]
+            if values:
+                self.samples.append(max(values))
+            self._stop.wait(self.interval_seconds)
+
 
 FAKE_EXPECTATIONS = {
     "vuln-flask-app": {"outcome": "completed", "observations": 2, "entry_points": 2},
@@ -76,33 +109,48 @@ def prepare_workspace(name: str, tmp_path: Path) -> Path:
     return ws
 
 
-def ollama_reachable(cfg: RunConfig) -> bool:
-    try:
-        r = httpx.get(cfg.base_url.rsplit("/chat", 1)[0].rsplit("/v1", 1)[0] + "/models", timeout=2)
-        return r.status_code < 500
-    except httpx.HTTPError:
-        return False
-
-
 @pytest.mark.parametrize("name", FIXTURES)
 def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
     mode = request.config.getoption("--llm")
     workspace = prepare_workspace(name, tmp_path)
-    if mode == "live":
+    if mode == "local":
         cfg = RunConfig(
             workspace=workspace,
             out=tmp_path / "out" / "report.md",
             budget=2.0,
             model=os.environ.get("SECREV_MODEL", "qwen3:8b"),
+            model_explicit="SECREV_MODEL" in os.environ,
             base_url=os.environ.get("SECREV_BASE_URL", "http://localhost:11434/v1"),
             api_key=os.environ.get("SECREV_API_KEY"),
             max_iterations=30,
-            max_wall_seconds=600,
+            max_wall_seconds=LIVE_MAX_WALL_SECONDS,
             max_tokens=2048,
-            context_tokens=int(os.environ.get("SECREV_CONTEXT_TOKENS", "32768")),
+            price_in_per_mtok=0.0,
+            price_out_per_mtok=0.0,
+            context_tokens=int(os.environ.get("SECREV_CONTEXT_TOKENS", "8192")),
+            local_mode=True,
         )
-        if not ollama_reachable(cfg):
-            pytest.skip("no OpenAI-compatible endpoint reachable")
+        provider = None
+    elif mode == "openrouter":
+        api_key = os.environ.get("OPENROUTER_API_KEY")
+        if not api_key:
+            pytest.fail("OPENROUTER_API_KEY is not set — required for --llm=openrouter")
+        cfg = RunConfig(
+            workspace=workspace,
+            out=tmp_path / "out" / "report.md",
+            budget=2.0,
+            model=os.environ.get("SECREV_MODEL", DEFAULT_OPENROUTER_MODEL),
+            model_explicit="SECREV_MODEL" in os.environ,
+            base_url=OPENROUTER_BASE_URL,
+            api_key=api_key,
+            max_iterations=30,
+            max_wall_seconds=LIVE_MAX_WALL_SECONDS,
+            max_tokens=2048,
+            price_in_per_mtok=0.0,
+            price_out_per_mtok=0.0,
+            context_tokens=32768,
+            provider="openrouter",
+        )
         provider = None
     else:
         cfg = RunConfig(
@@ -121,8 +169,16 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
         )
         provider = FakeProvider(load_script(name))
 
-    orch = Orchestrator(cfg, provider=provider)
-    result = orch.run()
+    started = time.monotonic()
+    if mode == "local":
+        with GpuUtilizationSampler() as sampler:
+            orch = Orchestrator(cfg, provider=provider)
+            result = orch.run()
+        elapsed = time.monotonic() - started
+    else:
+        orch = Orchestrator(cfg, provider=provider)
+        result = orch.run()
+        elapsed = time.monotonic() - started
 
     # --- invariants for BOTH modes -------------------------------------------
     assert result.report is not None, f"outcome={result.outcome}"
@@ -161,5 +217,22 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
         assert len(report.observations) == exp["observations"]
         assert len(report.attack_surface.entry_points) == exp["entry_points"]
     else:
-        assert result.outcome in {"completed", "iteration_cap", "budget_exhausted", "context_overflow", "timeout"}
-        assert len(report.observations) >= LIVE_MIN_OBSERVATIONS[name]
+        assert elapsed <= LIVE_MAX_WALL_SECONDS, f"live fixture exceeded 5 minutes: {elapsed:.1f}s"
+        stop_detail = next((ev["payload"].get("detail", "") for ev in reversed(events) if ev["type"] == "stop"), "")
+        assert result.outcome == "completed", f"live fixture did not complete: {result.outcome} — {stop_detail}"
+        assert result.report_md is not None and result.report_md.exists()
+        assert result.report_json is not None and result.report_json.exists()
+        assert result.trajectory_json is not None and result.trajectory_json.exists()
+
+    if mode == "local":
+        residency = running_model_residency(cfg.base_url, orch.cfg.model)
+        assert residency["loaded"], f"model not loaded in Ollama after inference: {residency}"
+        assert residency["vram_ratio"] >= GPU_MIN_VRAM_RATIO, (
+            f"model appears mostly CPU-resident: {residency['vram_ratio']:.1%} VRAM "
+            f"({residency.get('size_vram_mib')} MiB)"
+        )
+        high_utilization_samples = sum(1 for sample in sampler.samples if sample >= GPU_UTILIZATION_THRESHOLD)
+        assert high_utilization_samples >= GPU_UTILIZATION_MIN_SAMPLES, (
+            f"expected at least {GPU_UTILIZATION_MIN_SAMPLES} GPU utilization samples "
+            f">= {GPU_UTILIZATION_THRESHOLD}%; got {sampler.samples}"
+        )

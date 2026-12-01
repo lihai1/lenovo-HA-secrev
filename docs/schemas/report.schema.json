@@ -370,6 +370,13 @@
           "default": "",
           "title": "Stop Detail",
           "type": "string"
+        },
+        "served_models": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Served Models",
+          "type": "array"
         }
       },
       "required": [

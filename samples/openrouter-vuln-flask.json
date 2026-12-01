@@ -1,0 +1,301 @@
+{
+ "schema_version": "2.0",
+ "project_profile": {
+  "trajectory_refs": [
+   8,
+   12,
+   16
+  ],
+  "evidence": [
+   {
+    "file_path": "README.md",
+    "line_start": 3,
+    "line_end": 4,
+    "quote": "A deliberately vulnerable Flask application used as a test fixture."
+   },
+   {
+    "file_path": "app.py",
+    "line_start": 15,
+    "line_end": 15,
+    "quote": "app = Flask(__name__)"
+   },
+   {
+    "file_path": "app.py",
+    "line_start": 45,
+    "line_end": 45,
+    "quote": "    app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+   }
+  ],
+  "languages": [
+   "Python"
+  ],
+  "frameworks": [
+   "Flask"
+  ],
+  "how_it_runs": "Single-file Python/Flask app (app.py) with two routes (/login, /search) backed by a local sqlite3 database file users.db. Run directly as a script: binds 0.0.0.0:5000 with debug=True. README states it is a deliberately vulnerable static test fixture not meant to be deployed or run."
+ },
+ "attack_surface": {
+  "entry_points": [
+   {
+    "trajectory_refs": [
+     8,
+     24
+    ],
+    "kind": "api_route",
+    "description": "POST /login accepts form fields username and password directly into a SQL query string.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 18,
+     "line_end": 18,
+     "quote": "@app.route(\"/login\", methods=[\"POST\"])"
+    },
+    "id": "ep-1"
+   },
+   {
+    "trajectory_refs": [
+     8,
+     26
+    ],
+    "kind": "api_route",
+    "description": "GET /search takes the q query parameter and concatenates it into a LIKE clause.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 35,
+     "line_end": 35,
+     "quote": "    q = request.args.get(\"q\", \"\")"
+    },
+    "id": "ep-2"
+   },
+   {
+    "trajectory_refs": [
+     8,
+     28
+    ],
+    "kind": "network_listener",
+    "description": "Dev server binds all interfaces on port 5000 with the Werkzeug debugger enabled.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 44,
+     "line_end": 45,
+     "quote": "if __name__ == \"__main__\":\n    app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+    },
+    "id": "ep-3"
+   }
+  ],
+  "trust_boundaries": [
+   {
+    "trajectory_refs": [
+     8,
+     30
+    ],
+    "description": "Untrusted HTTP form input crosses into a SQL execution sink via f-string interpolation at app.py:24-25.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 24,
+     "line_end": 25,
+     "quote": "    query = f\"SELECT * FROM users WHERE username='{username}' AND password='{password}'\"\n    cur.execute(query)"
+    },
+    "id": "tb-1"
+   },
+   {
+    "trajectory_refs": [
+     8,
+     32
+    ],
+    "description": "Untrusted query-string parameter q crosses into a SQL execution sink via string concatenation at app.py:38.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 38,
+     "line_end": 38,
+     "quote": "    cur.execute(\"SELECT * FROM users WHERE name LIKE '%\" + q + \"%'\")"
+    },
+    "id": "tb-2"
+   }
+  ],
+  "secrets_handling": {
+   "trajectory_refs": [
+    8,
+    20
+   ],
+   "evidence": [
+    {
+     "file_path": "app.py",
+     "line_start": 9,
+     "line_end": 9,
+     "quote": "SECRET_KEY = \"super-secret-key-123\"  # noqa: S105 — hardcoded secret, intentional fixture"
+    },
+    {
+     "file_path": "app.py",
+     "line_start": 22,
+     "line_end": 22,
+     "quote": "    conn = sqlite3.connect(\"users.db\")"
+    }
+   ],
+   "summary": "No environment variable or vault usage anywhere. A Flask SECRET_KEY is hardcoded in source at app.py:9, and the sqlite database path is a hardcoded relative filename users.db. Credentials for the app's own login are stored in that DB and compared as plaintext."
+  },
+  "dependency_posture": {
+   "trajectory_refs": [
+    10,
+    18
+   ],
+   "evidence": [
+    {
+     "file_path": "requirements.txt",
+     "line_start": 1,
+     "line_end": 1,
+     "quote": "Flask==2.0.1"
+    },
+    {
+     "file_path": "requirements.txt",
+     "line_start": 2,
+     "line_end": 2,
+     "quote": "Werkzeug==2.0.1"
+    }
+   ],
+   "manifest_files": [
+    "requirements.txt"
+   ],
+   "summary": "Two pinned dependencies only: Flask==2.0.1 and Werkzeug==2.0.1 (both from 2021 and affected by later-disclosed advisories, e.g. Werkzeug debugger PIN / Flask 2.0.x issues). No lockfile, no hashes, no CI/dependency scanning config present in the repo."
+  }
+ },
+ "observations": [
+  {
+   "trajectory_refs": [
+    8,
+    36
+   ],
+   "title": "SQL injection in /login via f-string query construction",
+   "confidence": "high",
+   "rationale": "Both form fields are interpolated into the SQL text with an f-string and then executed. A payload such as username = admin'-- or password = ' OR '1'='1 bypasses authentication entirely and allows arbitrary query manipulation against users.db. No parameterization or escaping is applied.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 20,
+    "line_end": 24,
+    "quote": "    username = request.form[\"username\"]\n    password = request.form[\"password\"]\n    conn = sqlite3.connect(\"users.db\")\n    cur = conn.cursor()\n    query = f\"SELECT * FROM users WHERE username='{username}' AND password='{password}'\""
+   },
+   "id": "obs-1"
+  },
+  {
+   "trajectory_refs": [
+    8,
+    38
+   ],
+   "title": "Second SQL injection in /search with direct result disclosure",
+   "confidence": "high",
+   "rationale": "The q parameter is concatenated into a LIKE clause and the full result set is stringified back to the caller, so an injected UNION/boolean payload both extracts arbitrary data and returns it in the response body — a directly exploitable, unauthenticated data exfiltration path.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 38,
+    "line_end": 41,
+    "quote": "    cur.execute(\"SELECT * FROM users WHERE name LIKE '%\" + q + \"%'\")\n    rows = cur.fetchall()\n    conn.close()\n    return str(rows)"
+   },
+   "id": "obs-2"
+  },
+  {
+   "trajectory_refs": [
+    8,
+    40
+   ],
+   "title": "Flask debug mode enabled on an all-interfaces bind",
+   "confidence": "high",
+   "rationale": "debug=True on a listener bound to 0.0.0.0 exposes the Werkzeug interactive debugger to the network; if an exception is triggered (easy given the injection points), the console can lead to remote code execution. Binding all interfaces also removes any host-level restriction.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 45,
+    "line_end": 45,
+    "quote": "    app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+   },
+   "id": "obs-3"
+  },
+  {
+   "trajectory_refs": [
+    8,
+    42
+   ],
+   "title": "Hardcoded SECRET_KEY committed in source",
+   "confidence": "high",
+   "rationale": "A static, source-committed Flask signing key lets anyone who reads the repo forge signed session/CSRF tokens. The inline noqa comment shows the finding is knowingly suppressed rather than remediated.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 9,
+    "line_end": 9,
+    "quote": "SECRET_KEY = \"super-secret-key-123\"  # noqa: S105 — hardcoded secret, intentional fixture"
+   },
+   "id": "obs-4"
+  },
+  {
+   "trajectory_refs": [
+    8,
+    44
+   ],
+   "title": "Plaintext password comparison and unescaped username reflection",
+   "confidence": "medium",
+   "rationale": "Passwords are compared inside the SQL query against a plaintext password column rather than via a password hashing API, and the raw username is reflected into the response without escaping, giving a reflected XSS in the welcome message.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 28,
+    "line_end": 29,
+    "quote": "    if user:\n        return \"Welcome back, \" + username"
+   },
+   "id": "obs-5"
+  }
+ ],
+ "coverage_notes": {
+  "source": "agent_finish",
+  "summary": "Tiny single-file Flask fixture (app.py, 45 lines) with two routes and a sqlite backend, explicitly labeled a deliberately vulnerable test fixture. Confirmed by reading all lines: two SQL injections (f-string in /login, concatenation in /search), hardcoded SECRET_KEY, debug=True bound to 0.0.0.0, plaintext password comparison plus unescaped username reflection. Dependencies are Flask==2.0.1 and Werkzeug==2.0.1, both pinned to a 2021 release line with no hashes or lockfile.",
+  "checked": [
+   "Root listing: README.md, app.py, requirements.txt (no other files/dirs)",
+   "README.md (all 4 lines)",
+   "app.py (all 45 lines)",
+   "requirements.txt (all 2 lines)"
+  ],
+  "not_checked": [
+   "users.db contents/schema (file not present in the workspace)",
+   "Runtime/dynamic behavior — nothing was executed (read-only review)",
+   "Dependency CVEs beyond noting the 2021-era pins; no advisory DB consulted",
+   "Any deployment config (Dockerfile, CI, nginx, WSGI) — none exist in the repo"
+  ],
+  "statement": "I read every file in the workspace (3 files, 51 lines total), so coverage of the code is complete; the only unread artifact is users.db, which is referenced but not present. All five recorded observations are grounded in lines I read verbatim. This is an intentionally vulnerable teaching fixture per its README, so the findings are expected rather than accidental; I did not execute anything and made no modifications.",
+  "files_read": [
+   {
+    "file_path": "README.md",
+    "ranges": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "file_path": "app.py",
+    "ranges": [
+     [
+      1,
+      45
+     ]
+    ]
+   },
+   {
+    "file_path": "requirements.txt",
+    "ranges": [
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  ]
+ },
+ "run_metadata": {
+  "run_id": "0ffd2fbe3c96",
+  "provider": "openai-compatible",
+  "model": "baidu/ernie-5.5-flash-preview:free",
+  "iterations": 6,
+  "prompt_tokens": 21740,
+  "completion_tokens": 2443,
+  "cost_usd": 0.0,
+  "budget_usd": 0.0,
+  "outcome": "completed",
+  "stop_detail": "finish tool accepted"
+ }
+}
