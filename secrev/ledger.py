@@ -109,3 +109,51 @@ class GroundednessLedger:
         files = len(self._reads)
         lines = sum(len(fr.lines) for fr in self._reads.values())
         return files, lines
+
+    # -- checkpoint serialization (ADR-0026) ------------------------------------
+
+    def snapshot(self) -> dict:
+        """JSON-serializable exact ledger state for resume checkpoints."""
+        return {
+            "seen": sorted(self._seen),
+            "reads": {
+                path: {
+                    "intervals": [[start, end] for start, end in fr.intervals],
+                    "lines": {str(line_no): text for line_no, text in fr.lines.items()},
+                    "sources": {f"{start}:{end}": seq for (start, end), seq in fr.sources.items()},
+                }
+                for path, fr in sorted(self._reads.items())
+            },
+        }
+
+    @classmethod
+    def from_snapshot(cls, data: dict) -> GroundednessLedger:
+        """Restore `snapshot()` data with explicit shape validation."""
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("seen"), list)
+            or not isinstance(data.get("reads"), dict)
+        ):
+            raise ValueError("invalid ledger checkpoint shape")
+        ledger = cls()
+        ledger._seen = {str(path) for path in data["seen"]}
+        for path, raw_fr in data["reads"].items():
+            fr = _FileReads()
+            intervals = raw_fr.get("intervals")
+            lines = raw_fr.get("lines")
+            sources = raw_fr.get("sources")
+            if not isinstance(intervals, list) or not isinstance(lines, dict) or not isinstance(sources, dict):
+                raise ValueError(f"invalid ledger checkpoint for {path}")
+            for item in intervals:
+                if not isinstance(item, list) or len(item) != 2:
+                    raise ValueError(f"invalid ledger interval for {path}")
+                start, end = int(item[0]), int(item[1])
+                fr.intervals.append((start, end))
+            fr.lines = {int(line_no): str(text) for line_no, text in lines.items()}
+            for key, seq in sources.items():
+                start_s, sep, end_s = str(key).partition(":")
+                if not sep:
+                    raise ValueError(f"invalid ledger source key for {path}: {key}")
+                fr.sources[(int(start_s), int(end_s))] = int(seq)
+            ledger._reads[str(path)] = fr
+        return ledger

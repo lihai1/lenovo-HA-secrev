@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import argparse
 import logging
-import sys
 
 from pydantic import ValidationError
 
 from . import __version__
 from .config import build_config, load_dotenv_file
+
+log = logging.getLogger("secrev.cli")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -18,7 +19,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Read-only LLM-agent security review of a codebase.",
     )
     p.add_argument("--workspace", required=True, help="path to the repository to review")
-    p.add_argument("--out", required=True, help="markdown output path (json + trajectory alongside)")
+    p.add_argument(
+        "--out",
+        required=True,
+        help="output directory; artifacts are written inside it as report.md, report.json, "
+        "report.trajectory.jsonl, report.trajectory.json and report.checkpoint.jsonl",
+    )
     p.add_argument("--budget", required=True, type=float, help="USD hard cap for this run")
     p.add_argument("--model", default=None, help="default $SECREV_MODEL or provider preset default")
     p.add_argument("--base-url", default=None, help="default $SECREV_BASE_URL or provider preset default")
@@ -40,6 +46,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "($SECREV_AUTO_SELECT_MODEL=1); local provider only"
         ),
     )
+    p.add_argument(
+        "--log-llm-payloads",
+        action="store_true",
+        help=(
+            "log full model request/response payloads ($SECREV_LOG_LLM_PAYLOADS=1); "
+            "may expose repository secrets — local diagnostics only"
+        ),
+    )
+    p.add_argument(
+        "--resume-from",
+        default=None,
+        help="source run's output directory; the code reads report.checkpoint.jsonl inside it "
+        "and writes a new linked artifact set ($SECREV_RESUME_FROM)",
+    )
     p.add_argument("--version", action="version", version=f"secrev {__version__}")
     return p.parse_args(argv)
 
@@ -53,10 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg = build_config(args)
     except (SystemExit, ValidationError) as e:
         if isinstance(e, ValidationError):
-            print(f"config error: {e}", file=sys.stderr)
+            log.error("config error: %s", e)
             return 2
         if e.code not in (0, None):
-            print(e, file=sys.stderr)
+            log.error("%s", e)
             return 2
         raise
     from .local_runtime import LocalRuntimeError
@@ -65,12 +85,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         orchestrator = Orchestrator(cfg)
     except LocalRuntimeError as e:
-        print(f"local runtime error: {e}", file=sys.stderr)
+        log.error("local runtime error: %s", e)
         return 2
     except SystemExit as e:
-        print(e, file=sys.stderr)
+        log.error("%s", e)
         return 2
-    result = orchestrator.run()
+    try:
+        result = orchestrator.run()
+    except ValueError as e:
+        # Checkpoint compatibility/lineage validation happens before inference and
+        # before any resumed output artifact is created.
+        log.error("config error: %s", e)
+        return 2
     return 0 if result.outcome == "completed" else 3
 
 

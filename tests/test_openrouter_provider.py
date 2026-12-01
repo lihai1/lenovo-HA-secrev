@@ -8,12 +8,17 @@ import httpx
 import pytest
 
 from secrev.providers.base import ChatRequest, ProviderError, ToolSchema
-from secrev.providers.openai_compat import OpenAICompatProvider, clear_models_catalog_cache
+from secrev.providers.openai_compat import (
+    OpenAICompatProvider,
+    clear_generation_counters,
+    clear_models_catalog_cache,
+)
 
 
 @pytest.fixture(autouse=True)
 def _fresh_models_cache() -> None:
     clear_models_catalog_cache()
+    clear_generation_counters()
 
 
 TOOLS = [ToolSchema(name="t", description="d", parameters={"type": "object", "properties": {}})]
@@ -278,7 +283,14 @@ def test_midstream_permanent_error_not_retryable() -> None:
 def _rate_limit_body(reset_ms: int | None) -> dict:
     err: dict = {"message": "Rate limit exceeded", "code": 429}
     if reset_ms is not None:
-        err["metadata"] = {"headers": {"X-RateLimit-Reset": str(reset_ms), "X-RateLimit-Remaining": "0"}}
+        err["metadata"] = {
+            "headers": {
+                "X-RateLimit-Reset": str(reset_ms),
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Limit": "50",
+            },
+            "limit_source": "free-models-per-day",
+        }
     return {"error": err}
 
 
@@ -312,6 +324,81 @@ def test_429_without_reset_metadata_stays_retryable() -> None:
     assert exc.value.retryable is True
 
 
+def test_429_metadata_is_structured() -> None:
+    import time as _time
+
+    far = int((_time.time() + 6 * 3600) * 1000)
+    p = make_provider(lambda request: httpx.Response(429, json=_rate_limit_body(far)))
+    with pytest.raises(ProviderError) as exc:
+        p.chat(req(), lambda n: True)
+    details = exc.value.metadata["rate_limit"]
+    assert details["limit"] == 50
+    assert details["remaining"] == 0
+    assert details["reset_ms"] == far
+    assert details["limit_source"] == "free-models-per-day"
+    assert details["reset_iso"].endswith("UTC")
+    assert exc.value.metadata["generation_index"] == 1
+
+
+# --- ADR-0025: generation counting and quota probe -----------------------------
+
+
+def test_generation_counter_and_metadata_increment() -> None:
+    p = make_provider(lambda request: sse({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}))
+    first = p.chat(req(), lambda n: True)
+    second = p.chat(req(), lambda n: True)
+    assert first.raw["generation_index"] == 1
+    assert first.raw["provider_generation_index"] == 1
+    assert second.raw["generation_index"] == 2
+    assert second.raw["provider_generation_index"] == 2
+    assert p.generation_requests == 2
+
+
+def test_metadata_calls_do_not_count_generation_posts(caplog) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [model_entry("a/b:free", "0", "0")]})
+        if request.url.path.endswith("/key"):
+            return httpx.Response(
+                200,
+                json={"data": {"free_model_daily_requests": {"used": 12, "limit": 50, "remaining": 38}}},
+            )
+        return sse({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    caplog.set_level("INFO", logger="secrev.providers.openai_compat")
+    p = make_provider(handler)
+    quota = p.fetch_free_model_daily_quota()
+    assert (quota.used, quota.limit, quota.remaining) == (12, 50, 38)
+    p.fetch_models_catalog()
+    resp = p.chat(req(), lambda n: True)
+    assert p.generation_requests == 1
+    assert resp.raw["generation_index"] == 1
+    assert [path for path in calls if path.endswith("/chat/completions")] == ["/api/v1/chat/completions"]
+    assert "OpenRouter generation dispatch" in caplog.text
+    assert "hi" not in caplog.text  # metadata logs do not include prompt payloads
+
+
+def test_free_model_daily_quota_parses_key_response() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path.endswith("/key")
+        return httpx.Response(
+            200,
+            json={"data": {"free_model_daily_requests": {"used": 12, "limit": 50, "remaining": 38}}},
+        )
+
+    quota = make_provider(handler).fetch_free_model_daily_quota()
+    assert (quota.used, quota.limit, quota.remaining) == (12, 50, 38)
+
+
+def test_free_model_daily_quota_failure_is_provider_error() -> None:
+    p = make_provider(lambda request: httpx.Response(503, text="key endpoint unavailable"))
+    with pytest.raises(ProviderError, match="could not fetch /key"):
+        p.fetch_free_model_daily_quota()
+
+
 # --- ADR-0021: fallback chain -------------------------------------------------
 
 
@@ -329,7 +416,10 @@ def test_fallback_body_includes_models_and_route() -> None:
     assert captured["route"] == "fallback"
 
 
-def test_fallback_window_rotates_across_calls() -> None:
+def test_fallback_window_rotation_is_error_driven() -> None:
+    """Option A (ADR-0021 amendment): the rotating fallback slot advances only after a
+    retryable failure that did not consume a request rate-limit counter. Successful
+    turns keep the same window; the catch-all router stays last; 3-entry cap holds."""
     seen: list[list] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -342,10 +432,62 @@ def test_fallback_window_rotates_across_calls() -> None:
     )
     for _ in range(3):
         p.chat(req(), lambda n: True)
-    assert seen[0][-1] == seen[1][-1] == seen[2][-1] == "openrouter/free"  # router always last
-    rotating = [w[1] for w in seen]
-    assert len(set(rotating)) == 3  # a, b, c each tried once
-    assert all(len(w) == 3 for w in seen)  # OpenRouter's 3-entry cap
+    assert [w[1] for w in seen] == ["a:free"] * 3  # no rotation across successes
+    assert all(w[-1] == "openrouter/free" for w in seen)
+    assert all(len(w) == 3 for w in seen)
+
+
+def test_fallback_window_rotates_after_retryable_5xx() -> None:
+    seen: list[list] = []
+    fail = [True]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["models"])
+        if fail[0]:
+            fail[0] = False
+            return httpx.Response(503, json={"error": {"message": "upstream overloaded", "code": 503}})
+        return sse({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    p = make_provider(handler, fallback_models=["a:free", "b:free", "openrouter/free"])
+    with pytest.raises(ProviderError):
+        p.chat(req(), lambda n: True)
+    p.chat(req(), lambda n: True)
+    assert seen[0][1] == "a:free"
+    assert seen[1][1] == "b:free"  # rotated after the non-quota 5xx failure
+
+
+def test_fallback_window_does_not_rotate_after_rate_limited_429() -> None:
+    seen: list[list] = []
+    fail = [True]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["models"])
+        if fail[0]:
+            fail[0] = False
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "message": "Rate limit exceeded: free-models-per-day",
+                        "code": 429,
+                        "metadata": {
+                            "headers": {
+                                "X-RateLimit-Limit": "50",
+                                "X-RateLimit-Remaining": "0",
+                                "X-RateLimit-Reset": "1796169600000",
+                            },
+                            "limit_source": "openrouter_free_tier_daily",
+                        },
+                    }
+                },
+            )
+        return sse({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})
+
+    p = make_provider(handler, fallback_models=["a:free", "b:free", "openrouter/free"])
+    with pytest.raises(ProviderError):
+        p.chat(req(), lambda n: True)
+    p.chat(req(), lambda n: True)
+    assert seen[0][1] == seen[1][1] == "a:free"  # quota-consuming 429 keeps the window
 
 
 def test_no_fallback_omits_models_and_route() -> None:

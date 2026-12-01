@@ -8,8 +8,8 @@ from secrev.cli import parse_args
 from secrev.config import RunConfig, build_config
 
 
-def gemini_test_config(workspace: Path, out: Path, budget: float = 1.0) -> RunConfig:
-    """Select Gemini explicitly; retain documented model, pricing and .env overrides."""
+def gemini_test_config(workspace: Path, out_dir: Path, budget: float = 1.0) -> RunConfig:
+    """Select Gemini explicitly; out_dir is the CLI output directory (stem injected)."""
     args = parse_args(
         [
             "--provider",
@@ -17,7 +17,7 @@ def gemini_test_config(workspace: Path, out: Path, budget: float = 1.0) -> RunCo
             "--workspace",
             str(workspace),
             "--out",
-            str(out),
+            str(out_dir),
             "--budget",
             str(budget),
             "--max-iterations",

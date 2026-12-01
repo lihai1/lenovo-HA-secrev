@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-IMAGE="${OLLAMA_IMAGE:-ollama/ollama:latest}"
+IMAGE="${OLLAMA_IMAGE:-ollama/ollama:0.33.3}"
 CONTEXT_LENGTH="${OLLAMA_CONTEXT_LENGTH:-8192}"
 LOAD_TIMEOUT="${OLLAMA_LOAD_TIMEOUT:-15m}"
+LLM_LIBRARY="${OLLAMA_LLM_LIBRARY:-cuda_v12}"
 BASE_MODEL=qwen3:4b-instruct
 SECREV_MODEL="${OLLAMA_MODEL:-qwen3:4b-instruct-secrev}"
 NAME=ollama
@@ -38,6 +39,7 @@ if [[ "$EXISTING" != 1 ]]; then
     if [[ "$current_image" == "$IMAGE" ]] \
       && grep -qx "OLLAMA_CONTEXT_LENGTH=$CONTEXT_LENGTH" <<<"$current_env" \
       && grep -qx "OLLAMA_LOAD_TIMEOUT=$LOAD_TIMEOUT" <<<"$current_env" \
+      && grep -qx "OLLAMA_LLM_LIBRARY=$LLM_LIBRARY" <<<"$current_env" \
       && [[ "$current_devices" == *gpu* ]]; then
       recreate=0
     fi
@@ -50,6 +52,7 @@ if [[ "$EXISTING" != 1 ]]; then
       --gpus all \
       -e "OLLAMA_CONTEXT_LENGTH=$CONTEXT_LENGTH" \
       -e "OLLAMA_LOAD_TIMEOUT=$LOAD_TIMEOUT" \
+      -e "OLLAMA_LLM_LIBRARY=$LLM_LIBRARY" \
       "$IMAGE" >/dev/null
   fi
 fi

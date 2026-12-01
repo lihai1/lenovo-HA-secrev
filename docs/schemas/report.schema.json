@@ -384,6 +384,19 @@
           },
           "title": "Served Models",
           "type": "array"
+        },
+        "resumed_from": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resumed From"
         }
       },
       "required": [

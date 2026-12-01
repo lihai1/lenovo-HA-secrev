@@ -23,9 +23,9 @@ FIXTURES = ROOT / "tests" / "fixtures" / "repos"
 def test_fixed_prompt_estimate_pins_system_and_schema_overhead() -> None:
     fixed = fixed_prompt_estimate()
     assert fixed["tool_count"] == 11
-    assert fixed["system_prompt_chars"] == 3952
+    assert fixed["system_prompt_chars"] == 4343
     assert fixed["tool_schema_chars"] == 8884
-    assert fixed["fixed_tokens_est"] == 4279
+    assert fixed["fixed_tokens_est"] == 4409
 
 
 def test_scan_vuln_flask_app_reads_all_files_through_real_tool_formatting() -> None:

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from secrev.checkpoint_verify import verify_checkpoint
 from secrev.config import DEFAULT_OPENROUTER_MODEL, OPENROUTER_BASE_URL, RunConfig
 from secrev.ledger import Evidence, GroundednessLedger
 from secrev.local_runtime import query_gpu_utilization, running_model_residency
@@ -129,14 +130,28 @@ def delivered_citation_matches(call: dict, result: dict, citation) -> bool:
     return ledger.verify(Evidence(citation.file_path, citation.line_start, citation.line_end, citation.quote))[0]
 
 
+def output_dir_for(name: str, request: pytest.FixtureRequest) -> Path:
+    """Integration-test artifacts default to tests/output/<fixture repo name>, so full-flow
+    result files survive the test run instead of dying with pytest's rotating tmp sessions.
+    Override with --secrev-out-dir (relative paths resolve from the working directory).
+    Wiped per test so every run is a fresh result set."""
+    configured = request.config.getoption("--secrev-out-dir")
+    root = Path(configured) if configured else Path(__file__).parent / "output"
+    out_dir = root / name
+    shutil.rmtree(out_dir, ignore_errors=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return out_dir
+
+
 @pytest.mark.parametrize("name", FIXTURES)
 def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
     mode = request.config.getoption("--llm")
     workspace = prepare_workspace(name, tmp_path)
+    out_dir = output_dir_for(name, request)
     if mode == "local":
         cfg = RunConfig(
             workspace=workspace,
-            out=tmp_path / "out" / "report.md",
+            out=out_dir / "report.md",
             budget=2.0,
             model=os.environ.get("SECREV_MODEL", "qwen3:8b"),
             model_explicit="SECREV_MODEL" in os.environ,
@@ -157,7 +172,7 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             pytest.fail("OPENROUTER_API_KEY is not set — required for --llm=openrouter")
         cfg = RunConfig(
             workspace=workspace,
-            out=tmp_path / "out" / "report.md",
+            out=out_dir / "report.md",
             budget=2.0,
             model=os.environ.get("SECREV_MODEL", DEFAULT_OPENROUTER_MODEL),
             model_explicit="SECREV_MODEL" in os.environ,
@@ -170,17 +185,17 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             price_out_per_mtok=0.0,
             context_tokens=32768,
             provider="openrouter",
+            log_llm_payloads=os.environ.get("SECREV_LOG_LLM_PAYLOADS", "").strip().lower()
+            in {"1", "true", "yes", "on"},
         )
         provider = None
     elif mode == "gemini":
-        cfg = gemini_test_config(
-            workspace, tmp_path / "out" / "report.md", budget=gemini_suite_budget() / len(FIXTURES)
-        )
+        cfg = gemini_test_config(workspace, out_dir, budget=gemini_suite_budget() / len(FIXTURES))
         provider = None
     else:
         cfg = RunConfig(
             workspace=workspace,
-            out=tmp_path / "out" / "report.md",
+            out=out_dir / "report.md",
             budget=10.0,
             model="fake",
             base_url="http://unused/v1",
@@ -210,7 +225,7 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             "residency": residency,
             "gpu_utilization_samples": sampler.samples,
         }
-        (tmp_path / "out" / "gpu-metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+        (out_dir / "gpu-metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
         print(
             f"Local GPU: {orch.cfg.model}, {result.outcome}, {elapsed:.1f}s, "
             f"VRAM {residency['vram_ratio']:.1%}; artifacts: {tmp_path / 'out'}"
@@ -245,9 +260,7 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             hay = re.sub(r"\s+", " ", " ".join(t for _, t in res.entries)).strip()
             assert re.sub(r"\s+", " ", e.quote).strip() in hay, f"quote not in {e.file_path}:{e.line_start}"
     # trajectory refs resolve
-    events = [
-        json_loads(line) for line in (tmp_path / "out" / "report.trajectory.jsonl").read_text().strip().splitlines()
-    ]
+    events = [json_loads(line) for line in (out_dir / "report.trajectory.jsonl").read_text().strip().splitlines()]
     seqs = {ev["seq"] for ev in events}
     events_by_seq = {event["seq"]: event for event in events}
     trajectory = TrajectoryDoc.model_validate_json(result.trajectory_json.read_text())
@@ -275,6 +288,11 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
                 for call in supporting_calls
                 for event in events
             ), f"no successful source read for {citation.file_path}"
+    # ADR-0026: every completed iteration leaves a verifiable exact checkpoint.
+    checkpoint_path = out_dir / "report.checkpoint.jsonl"
+    assert checkpoint_path.exists(), "checkpoint JSONL missing"
+    assert verify_checkpoint(checkpoint_path, out_dir / "report.trajectory.jsonl") == []
+
     # no /etc/passwd content ever entered a tool result
     passwd_marker = "root:x:0:0"
     for ev in events:
@@ -306,3 +324,73 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             f"expected at least {GPU_UTILIZATION_MIN_SAMPLES} GPU utilization samples "
             f">= {GPU_UTILIZATION_THRESHOLD}%; got {sampler.samples}"
         )
+
+
+def test_terminal_429_writes_partial_report(tmp_path: Path, request: pytest.FixtureRequest) -> None:
+    """A terminal free-tier daily 429 must degrade, not crash: partial report with
+    the records accepted before the quota wall, full failure record in the trajectory."""
+    from secrev.providers.base import ProviderError
+
+    workspace = prepare_workspace("vuln-flask-app", tmp_path)
+    out_dir = output_dir_for("terminal-429", request)
+    steps = load_script("vuln-flask-app")[:6]  # through entry-point/trust-boundary records
+    steps.append(
+        Step(
+            fault=ProviderError(
+                "HTTP 429: Rate limit exceeded: free-models-per-day",
+                status=429,
+                retryable=False,
+                retry_after=None,
+                metadata={
+                    "rate_limit": {
+                        "limit": 50,
+                        "remaining": 0,
+                        "reset_iso": "2026-12-02 00:00:00 UTC",
+                        "limit_source": "openrouter_free_tier_daily",
+                    }
+                },
+            )
+        )
+    )
+    cfg = RunConfig(
+        workspace=workspace,
+        out=out_dir / "report.md",
+        budget=10.0,
+        model="fake",
+        base_url="http://unused/v1",
+        api_key=None,
+        max_iterations=30,
+        max_wall_seconds=60,
+        max_tokens=2048,
+        price_in_per_mtok=0.0,
+        price_out_per_mtok=0.0,
+        context_tokens=32768,
+    )
+    provider = FakeProvider(steps)
+    result = Orchestrator(cfg, provider=provider).run()
+
+    # degraded, not crashed; every artifact written
+    assert result.outcome == "provider_failure"
+    trajectory_jsonl = Path(str(result.trajectory_json).replace(".trajectory.json", ".trajectory.jsonl"))
+    for artifact in (result.report_md, result.report_json, trajectory_jsonl, result.trajectory_json):
+        assert artifact is not None and artifact.exists(), f"missing artifact: {artifact}"
+
+    report = Report.model_validate_json(result.report_json.read_text())
+    assert report.run_metadata.outcome == "provider_failure"
+    assert report.run_metadata.stop_detail.startswith("429:")
+
+    # partial output survives: records accepted before the quota wall are in the report
+    assert len(report.attack_surface.entry_points) == 2
+    assert len(report.attack_surface.trust_boundaries) == 1
+    assert len(report.observations) == 0
+
+    # the failure is fully recorded: failed llm_response event carries the rate-limit metadata
+    events = [json.loads(line) for line in trajectory_jsonl.read_text().strip().splitlines()]
+    failed = [ev for ev in events if ev["type"] == "llm_response" and ev["payload"].get("outcome") == "failed"]
+    assert len(failed) == 1
+    rate_limit = failed[0]["payload"]["metadata"]["rate_limit"]
+    assert rate_limit["limit_source"] == "openrouter_free_tier_daily"
+    assert rate_limit["remaining"] == 0
+    assert not any(ev["type"] == "llm_retry" for ev in events), "terminal 429 must not be retried"
+    stop = [ev for ev in events if ev["type"] == "stop"][-1]
+    assert stop["payload"]["reason"] == "provider_failure"

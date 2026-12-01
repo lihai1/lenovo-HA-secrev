@@ -1,0 +1,235 @@
+{
+  "$defs": {
+    "CheckpointContext": {
+      "additionalProperties": false,
+      "properties": {
+        "state_summary": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State Summary"
+        },
+        "last_prompt_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Prompt Tokens"
+        },
+        "last_prompt_chars": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Prompt Chars"
+        },
+        "last_failed_call": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Failed Call"
+        }
+      },
+      "title": "CheckpointContext",
+      "type": "object"
+    },
+    "CheckpointCounters": {
+      "additionalProperties": false,
+      "properties": {
+        "iteration": {
+          "minimum": 0,
+          "title": "Iteration",
+          "type": "integer"
+        },
+        "malformed_streak": {
+          "minimum": 0,
+          "title": "Malformed Streak",
+          "type": "integer"
+        },
+        "prompt_tokens_total": {
+          "minimum": 0,
+          "title": "Prompt Tokens Total",
+          "type": "integer"
+        },
+        "completion_tokens_total": {
+          "minimum": 0,
+          "title": "Completion Tokens Total",
+          "type": "integer"
+        },
+        "cost_total": {
+          "minimum": 0,
+          "title": "Cost Total",
+          "type": "number"
+        },
+        "llm_calls": {
+          "minimum": 0,
+          "title": "Llm Calls",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "minimum": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        },
+        "rejected_tool_calls": {
+          "minimum": 0,
+          "title": "Rejected Tool Calls",
+          "type": "integer"
+        },
+        "retries": {
+          "minimum": 0,
+          "title": "Retries",
+          "type": "integer"
+        },
+        "compactions": {
+          "minimum": 0,
+          "title": "Compactions",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "iteration",
+        "malformed_streak",
+        "prompt_tokens_total",
+        "completion_tokens_total",
+        "cost_total",
+        "llm_calls",
+        "tool_calls",
+        "rejected_tool_calls",
+        "retries",
+        "compactions"
+      ],
+      "title": "CheckpointCounters",
+      "type": "object"
+    },
+    "CheckpointState": {
+      "additionalProperties": false,
+      "properties": {
+        "messages": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Messages",
+          "type": "array"
+        },
+        "records": {
+          "additionalProperties": true,
+          "title": "Records",
+          "type": "object"
+        },
+        "ledger": {
+          "additionalProperties": true,
+          "title": "Ledger",
+          "type": "object"
+        },
+        "budget": {
+          "additionalProperties": true,
+          "title": "Budget",
+          "type": "object"
+        },
+        "counters": {
+          "$ref": "#/$defs/CheckpointCounters"
+        },
+        "context": {
+          "$ref": "#/$defs/CheckpointContext"
+        },
+        "provider": {
+          "additionalProperties": true,
+          "title": "Provider",
+          "type": "object"
+        },
+        "config": {
+          "additionalProperties": true,
+          "title": "Config",
+          "type": "object"
+        }
+      },
+      "required": [
+        "messages",
+        "records",
+        "ledger",
+        "budget",
+        "counters",
+        "context",
+        "provider",
+        "config"
+      ],
+      "title": "CheckpointState",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "checkpoint_seq": {
+      "minimum": 1,
+      "title": "Checkpoint Seq",
+      "type": "integer"
+    },
+    "iteration": {
+      "minimum": 0,
+      "title": "Iteration",
+      "type": "integer"
+    },
+    "ts": {
+      "title": "Ts",
+      "type": "string"
+    },
+    "state_sha256": {
+      "title": "State Sha256",
+      "type": "string"
+    },
+    "state": {
+      "$ref": "#/$defs/CheckpointState"
+    }
+  },
+  "required": [
+    "schema_version",
+    "type",
+    "run_id",
+    "checkpoint_seq",
+    "iteration",
+    "ts",
+    "state_sha256",
+    "state"
+  ],
+  "type": "object"
+}

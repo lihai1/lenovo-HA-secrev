@@ -70,6 +70,12 @@ def test_unknown_event_type_rejected(rec: TrajectoryRecorder) -> None:
         rec.emit("bogus", {})
 
 
+def test_openrouter_quota_event_type_accepted(rec: TrajectoryRecorder, tmp_path: Path) -> None:
+    rec.emit("openrouter_quota", {"phase": "end", "used": 33, "limit": 50, "remaining": 17})
+    out = rec.finalize(full_summary(), out_path=tmp_path / "quota.json")
+    assert json.loads(out.read_text())["events"][0]["type"] == "openrouter_quota"
+
+
 def test_jsonl_prefix_valid_after_crash(rec: TrajectoryRecorder, tmp_path: Path) -> None:
     rec.emit("run_start", {})
     rec.emit("llm_request", {"prompt_sha256": "abc"})

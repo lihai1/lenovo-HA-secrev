@@ -25,6 +25,9 @@ EVENT_TYPES = (
     "tool_result",
     "budget_event",
     "context_compaction",
+    "checkpoint",
+    "resume",
+    "openrouter_quota",
     "stop",
     "run_end",
 )
@@ -69,6 +72,9 @@ class TrajectoryEvent(BaseModel):
         "tool_result",
         "budget_event",
         "context_compaction",
+        "checkpoint",
+        "resume",
+        "openrouter_quota",
         "stop",
         "run_end",
     ]
@@ -114,6 +120,7 @@ def _redact(obj: Any) -> Any:
 class TrajectoryRecorder:
     path_jsonl: Path
     header: dict[str, Any]
+    initial_events: list[dict[str, Any]] | None = None
     _seq: int = 0
     events: list[dict[str, Any]] = field(default_factory=list)
 
@@ -121,6 +128,14 @@ class TrajectoryRecorder:
         self.header = _redact(self.header)
         self.path_jsonl.parent.mkdir(parents=True, exist_ok=True)
         self._fh = self.path_jsonl.open("w", encoding="utf-8")
+        if self.initial_events:
+            for event in self.initial_events:
+                validated = TrajectoryEvent.model_validate(event).model_dump(mode="json")
+                self.events.append(validated)
+                self._fh.write(json.dumps(validated, ensure_ascii=False) + "\n")
+                self._seq = max(self._seq, int(validated["seq"]))
+            self._fh.flush()
+            os.fsync(self._fh.fileno())
 
     def emit(
         self,

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .checkpoint import CheckpointRecord
 from .models import Report
 from .trajectory import TrajectoryDoc
 
@@ -25,6 +26,7 @@ def generate() -> dict[str, dict]:
     return {
         "report.schema.json": _clean(Report.model_json_schema(mode="validation")),
         "trajectory.schema.json": _clean(TrajectoryDoc.model_json_schema(mode="validation")),
+        "checkpoint.schema.json": _clean(CheckpointRecord.model_json_schema(mode="validation")),
     }
 
 

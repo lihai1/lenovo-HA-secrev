@@ -28,7 +28,12 @@ def list_dir(args, ctx: ToolContext) -> ToolOutput:
         if e.kind in ("file", "dir"):
             ctx.ledger.add_seen(e.rel_path)
     text = "path\tkind\tsize\n" + "\n".join(lines) + note
-    return ToolOutput(ok=True, model_text=text, preview=text[:TOOL_TEXT_PREVIEW_CAP])
+    return ToolOutput(
+        ok=True,
+        model_text=text,
+        preview=text[:TOOL_TEXT_PREVIEW_CAP],
+        meta={"seen_files": [e.rel_path for e in entries if e.kind in ("file", "dir")]},
+    )
 
 
 def read_file(args, ctx: ToolContext) -> ToolOutput:
@@ -85,7 +90,7 @@ def read_file(args, ctx: ToolContext) -> ToolOutput:
         ok=True,
         model_text=text,
         preview=text[:TOOL_TEXT_PREVIEW_CAP],
-        meta={"lines_read": [first, last]},
+        meta={"lines_read": [first, last], "ledger_read": {"file_path": args.path, "start": first, "lines": delivered}},
     )
 
 
@@ -114,7 +119,17 @@ def search(args, ctx: ToolContext) -> ToolOutput:
         else ""
     )
     text = "\n".join(lines) + note
-    return ToolOutput(ok=True, model_text=text, preview=text[:TOOL_TEXT_PREVIEW_CAP])
+    return ToolOutput(
+        ok=True,
+        model_text=text,
+        preview=text[:TOOL_TEXT_PREVIEW_CAP],
+        meta={
+            "ledger_reads": [
+                {"file_path": m.file_path, "start": m.line_number, "lines": [(m.line_number, m.text)]}
+                for m in delivered
+            ]
+        },
+    )
 
 
 def build_fs_tools() -> list[ToolSpec]:

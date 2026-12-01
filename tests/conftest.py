@@ -7,6 +7,12 @@ import pytest
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption("--llm", choices=["fake", "local", "openrouter", "gemini"], default="fake")
+    parser.addoption(
+        "--secrev-out-dir",
+        action="store",
+        default=None,
+        help="root directory for integration-test artifacts (default: tests/output)",
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:

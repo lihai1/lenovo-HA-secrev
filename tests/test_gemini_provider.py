@@ -132,7 +132,7 @@ def test_gemini_test_mode_uses_cli_resolution(tmp_path, monkeypatch):
     monkeypatch.setenv("SECREV_MODEL", "chosen-gemini")
     monkeypatch.setenv("SECREV_PRICE_IN_PER_MTOK", "0.3")
     monkeypatch.setenv("SECREV_PRICE_OUT_PER_MTOK", "2.5")
-    cfg = gemini_test_config(workspace, tmp_path / "out.md")
+    cfg = gemini_test_config(workspace, tmp_path / "out")
     assert cfg.budget == 1.0
     assert cfg.provider == "gemini"
     assert cfg.api_key == "test-key"
@@ -148,7 +148,7 @@ def test_gemini_test_mode_uses_cli_resolution(tmp_path, monkeypatch):
         factory.assert_called_once_with("chosen-gemini", "test-key", temperature=None)
     monkeypatch.delenv("GEMINI_API_KEY")
     with pytest.raises(SystemExit, match="GEMINI_API_KEY is not set"):
-        gemini_test_config(workspace, tmp_path / "out.md")
+        gemini_test_config(workspace, tmp_path / "out")
 
 
 @pytest.mark.parametrize("name", ["adversarial-repo", "boring-lib", "node-express-api", "vuln-flask-app"])
@@ -163,7 +163,7 @@ def test_native_adapter_completes_scripted_fixture(name, tmp_path, monkeypatch):
     monkeypatch.delenv("SECREV_PROVIDER_ROTATION", raising=False)
     monkeypatch.delenv("SECREV_AUTO_SELECT_MODEL", raising=False)
     workspace = prepare_workspace(name, tmp_path)
-    cfg = gemini_test_config(workspace, tmp_path / "out.md")
+    cfg = gemini_test_config(workspace, tmp_path / "out")
     cfg.price_in_per_mtok = cfg.price_out_per_mtok = 0
     client = Mock()
     steps = iter(load_script(name))
@@ -213,7 +213,7 @@ def test_live_test_rejects_unaccounted_pricing(tmp_path, monkeypatch, price):
     monkeypatch.setenv("SECREV_PRICE_IN_PER_MTOK", price)
     monkeypatch.setenv("SECREV_PRICE_OUT_PER_MTOK", "2.5")
     with pytest.raises((SystemExit, ValidationError)):
-        gemini_test_config(workspace, tmp_path / "out.md")
+        gemini_test_config(workspace, tmp_path / "out")
 
 
 def test_approved_default_has_conservative_prices(tmp_path, monkeypatch):
@@ -228,13 +228,13 @@ def test_approved_default_has_conservative_prices(tmp_path, monkeypatch):
         "SECREV_PROVIDER_ROTATION",
     ]:
         monkeypatch.delenv(key, raising=False)
-    cfg = gemini_test_config(workspace, tmp_path / "out.md", budget=0.25)
+    cfg = gemini_test_config(workspace, tmp_path / "out", budget=0.25)
     assert cfg.model == "gemini-3.8-flash"
     assert cfg.budget == 0.25
     assert (cfg.price_in_per_mtok, cfg.price_out_per_mtok) == (1.5, 7.5)
     monkeypatch.setenv("SECREV_MODEL", "unknown-model")
     with pytest.raises(SystemExit, match="positive"):
-        gemini_test_config(workspace, tmp_path / "out.md")
+        gemini_test_config(workspace, tmp_path / "out")
 
 
 def test_synthetic_opening_turn_survives_tool_history_replay():
@@ -283,7 +283,7 @@ def test_orchestrator_releases_only_confirmed_unbilled_failures(tmp_path, monkey
     monkeypatch.setenv("SECREV_PRICE_IN_PER_MTOK", "1.5")
     monkeypatch.setenv("SECREV_PRICE_OUT_PER_MTOK", "7.5")
     monkeypatch.delenv("SECREV_AUTO_SELECT_MODEL", raising=False)
-    cfg = gemini_test_config(workspace, tmp_path / "out.md")
+    cfg = gemini_test_config(workspace, tmp_path / "out")
     provider = Mock()
     provider.chat.side_effect = ProviderError("rejected", status=503, retryable=True, billable=billable)
     orch = Orchestrator(cfg, provider=provider)

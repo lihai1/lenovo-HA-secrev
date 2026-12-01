@@ -209,6 +209,8 @@ class RunMetadata(BaseModel):
     # actually-served models in call order (ADR-0021 fallback may reroute); empty
     # when the provider does not report response.model
     served_models: list[str] = Field(default_factory=list)
+    # ADR-0026 linked-attempt lineage; absent for a fresh run.
+    resumed_from: dict[str, object] | None = None
 
 
 class Report(BaseModel):

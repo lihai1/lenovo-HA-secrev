@@ -12,8 +12,9 @@ probing, exploit payloads, embeddings, RAG, or training. Every observation inclu
 line range, quote, confidence and trajectory references. The JSON report is validated;
 Markdown is a pure rendering. Zero findings is acceptable with coverage and limitations.
 
-The CLI emits report JSON/Markdown and full JSONL/final JSON trajectories. README, one-page
-extension memo, short reflection and a real-model sample accompany it. The supplied brief
+The CLI emits report JSON/Markdown, full JSONL/final JSON trajectories, and per-iteration
+checkpoint JSONL. README, one-page extension memo, short reflection and a real-model sample
+accompany it. The supplied brief
 contains no pinned-repository identifier; fixture results do not claim to fulfill that
 missing deliverable. The eight-hour cap was exceeded: see README's actual disclosure.
 
@@ -51,7 +52,10 @@ assembly/rendering: the extension memo states that limitation.
 
 Pydantic uses `extra='forbid'`. Failed arguments return the validation error for the next
 model turn. Strict validation runs first; stringified JSON objects/arrays can be parsed and
-revalidated, with coercions logged. Three consecutive malformed calls stop the run.
+revalidated, with coercions logged. Raw malformed arguments remain exact in the trajectory,
+but are wrapped in a valid object when replayed in OpenAI-compatible history because strict
+fallback providers reject invalid argument strings. Three consecutive malformed calls stop
+the run.
 
 Evidence requires a nonblank quote within a single fully delivered line interval for the
 same path. Quotes compare without whitespace. Truncation happens before the ledger is
@@ -113,9 +117,47 @@ usage/cost, latency and served model; failed attempts retain upper-bound account
 Tool events include raw arguments, exact delivered result, preview, errors and coercions.
 CLI INFO logs precede model requests, tools, GPU planning, retry sleeps, context compaction
 and artifact writes; completions include elapsed time. Ollama also logs receipt of response
-headers and its first stream chunk. Progress logs exclude model/source payloads and credentials.
+headers and its first stream chunk. Default progress logs exclude model/source payloads and
+credentials. Explicit `--log-llm-payloads` / `SECREV_LOG_LLM_PAYLOADS=1` diagnostic mode
+(ADR-0025) additionally logs complete request/response payloads; it redacts the configured
+API key but not repository source, so it may expose repository secrets. OpenRouter runs also
+log process/provider generation POST numbers, structured 429 rate-limit metadata, and
+authoritative `GET /api/v1/key` free-model daily quota at run start/end. Because `/key`
+usage can lag behind generation POSTs, the end event also reports local-count-derived
+estimated used/remaining values.
 Compaction records the replacement messages. Authentication credentials are not request
 payload fields. Repository secrets can appear in source excerpts; artifacts are sensitive.
+
+Durable resume checkpoints are distinct from conversational compaction. At each completed
+iteration boundary — after response accounting and dispatch of that iteration's tool calls —
+the orchestrator writes one exact validated JSON snapshot to `<stem>.checkpoint.jsonl` with
+flush/fsync. The snapshot contains message history, incremental `Records`, the exact
+groundedness ledger (including delivered lines), budget spent, counters, compaction/context
+state, provider rotation/generation state, and a compatibility fingerprint. The trajectory
+checkpoint event is emitted and fsynced before the checkpoint line, so every durable line can
+be paired with lineage even if a crash occurs between the two artifact writes. Read/search
+`tool_result` events carry structured delivered-line metadata and `list_dir` results carry
+seen-file metadata; `secrev.checkpoint_verify` uses those events in tests to reconstruct
+messages, records, ledger, state summary, and event-derived counters independently of the
+snapshot. Hash corruption is rejected at load, while event reconstruction catches rehashed
+semantic tampering in tests.
+
+`--resume-from` / `SECREV_RESUME_FROM` loads the latest complete checkpoint from a prior
+artifact set. Validation requires the same workspace path, provider, model, base URL, sampling settings, loop
+limits, prices, budget, and system-prompt hash, and rejects already-finished checkpoints before any
+inference or resumed output is created. Resume never appends after `run_end` and never
+overwrites the failed artifact set. It creates a new run id/artifact set, copies the
+state-relevant trajectory prefix through the selected checkpoint so prior evidence references
+remain resolvable, emits a `resume` linkage event, stores `run_metadata.resumed_from`, and
+continues at the next iteration. Failed post-checkpoint activity remains only in the original
+immutable artifact set, but its recorded `llm_response` count is added back into the resumed
+provider's local generation counter because those attempts may have consumed remote quota.
+OpenRouter checkpoints also carry the original chain-start quota probe; end-of-run deltas use
+that chain start while retaining the current attempt start/delta separately. A crash after
+dispatch but before a response event is inherently unknowable and cannot be counted. The
+checkout is assumed unchanged externally; the system cannot prove that cross-process condition.
+A crash inside a multi-tool batch resumes from the prior completed iteration rather than the
+partial batch.
 
 One typed-state/mechanical checkpoint triggers at 70% estimated context, keeping recent
 messages. Missing state or later overflow stops with `context_overflow`. The estimator is
@@ -138,9 +180,15 @@ in CLI runs and fail before inference in live tests. Thought
 signatures are replayed, thinking tokens counted, and tool execution stays in the
 orchestrator. Provider rotation remains unfinished and rejected at runtime.
 
-Required flags: `--workspace`, `--out`, `--budget`. Optional: `--provider`, `--model`,
-`--base-url`, `--max-iterations`, `--max-wall-seconds`, `--max-tokens`, `--auto-select-model`.
-Provider selection env is `SECREV_PROVIDER_MODE`. Local endpoint/model overrides use
+Required flags: `--workspace`, `--out`, `--budget`. `--out` is a directory outside
+`--workspace`; CLI configuration adds the fixed `report.md` stem internally. The five
+artifacts are `report.md`, `report.json`, `report.trajectory.jsonl`,
+`report.trajectory.json`, and `report.checkpoint.jsonl` inside that directory.
+`--resume-from` likewise takes a directory containing `report.checkpoint.jsonl`.
+The current CLI rejects directory names with suffixes for both options. Optional: `--provider`, `--model`,
+`--base-url`, `--max-iterations`, `--max-wall-seconds`, `--max-tokens`, `--auto-select-model`,
+`--log-llm-payloads`, and `--resume-from`. Provider selection env is `SECREV_PROVIDER_MODE`.
+Local endpoint/model overrides use
 `SECREV_BASE_URL`/`SECREV_MODEL`; OpenRouter credentials use `OPENROUTER_API_KEY`.
 Local optional auth uses `SECREV_API_KEY`. `.env` is fallback-only. See README for commands.
 Exit 0: completed; 3: degraded; 2: invalid configuration. Output filesystem failures
@@ -153,7 +201,7 @@ cannot guarantee complete artifacts.
 | 1. Read-only workspace | Workspace, output validation, Docker mount | security suite; output containment regressions |
 | 2. Iterative agent | Orchestrator loop and typed state | four fixture integrations |
 | 3. Central ownership/provider seam | Orchestrator, Provider, ToolRegistry | injected FakeProvider plus real provider sample |
-| 4. Full trajectory | TrajectoryRecorder, per-attempt snapshots | request/source-reference regressions |
+| 4. Full trajectory | TrajectoryRecorder, per-attempt snapshots, iteration checkpoints | request/source-reference and checkpoint-verifier regressions |
 | 5. Retry + iteration cap | RetryPolicy and loop guards | fault-injection contracts |
 | 6. Dollar hard stop | BudgetTracker + streaming transport | reserve/clamp, stream-abort and retry-accounting tests |
 | 7. Structured I/O + feedback | Pydantic/ToolRegistry/record tools | invalid args, evidence and finish correction tests |
@@ -167,7 +215,12 @@ and warms an existing server without container/model mutation; `make test-live` 
 the default server. Warm-up precedes the 300-second per-fixture timer. Local tests persist
 GPU samples/residency and elapsed time in `gpu-metrics.json`. Artifact checks compare
 Markdown/JSON, final trajectory/JSONL, and each citation with its referenced delivered source.
-Native Ollama rejects truncated, invalid-JSON and error streams through `ProviderError`;
+They also require every completed integration run to have a checkpoint snapshot verified
+against event-sourced reconstruction. Resume regressions simulate terminal provider failure,
+restart with fresh orchestrator/provider objects, compare grounded report content with an
+uninterrupted run, verify post-compaction restore, reject incompatible/corrupted/completed
+checkpoints, and confirm source artifacts are unchanged. Native Ollama rejects truncated,
+invalid-JSON and error streams through `ProviderError`;
 tool-only output invokes the abort meter and aborted responses contain no actions.
 `make test-gemini` runs the four fixture integrations with `--llm=gemini`, a $1 total ceiling split into $0.25 per-fixture budgets, 30 iterations and a 300-second wall-clock assertion. It uses
 CLI configuration resolution, fails on missing credentials, and requires completed

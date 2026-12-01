@@ -31,6 +31,9 @@ DEFAULT_PREFERRED_FREE_MODELS = (
 # available free model matching the request's capabilities. Verified $0/$0.
 CATCH_ALL_FREE_MODEL = "openrouter/free"
 PROVIDERS = ("local", "openrouter", "gemini")
+# Artifact stem injected by the code: --out takes a directory and all run artifacts
+# are written inside it as <REPORT_BASENAME>.md/.json/.trajectory.*/.checkpoint.jsonl.
+REPORT_BASENAME = "report"
 
 
 class RunConfig(BaseModel):
@@ -57,6 +60,8 @@ class RunConfig(BaseModel):
     rotation: list[str] = Field(default_factory=list)  # ADR-0022 provider failover order
     # ADR-0025: explicit diagnostic mode; full payloads may contain repository secrets.
     log_llm_payloads: bool = False
+    # ADR-0026: source `<stem>.checkpoint.jsonl` for a linked resume attempt.
+    resume_from: Path | None = None
 
 
 def parse_preferred_free_models() -> list[str]:
@@ -183,6 +188,7 @@ def output_paths(out: Path) -> dict[str, Path]:
         "report_json": Path(f"{stem}.json"),
         "trajectory_jsonl": Path(f"{stem}.trajectory.jsonl"),
         "trajectory_json": Path(f"{stem}.trajectory.json"),
+        "checkpoint_jsonl": Path(f"{stem}.checkpoint.jsonl"),
     }
 
 
@@ -199,7 +205,14 @@ def build_config(args: argparse.Namespace) -> RunConfig:
     workspace = Path(args.workspace).expanduser().resolve()
     if not workspace.is_dir():
         raise SystemExit(f"config error: --workspace {workspace} is not a directory")
-    out = Path(args.out).expanduser()
+    out_dir = Path(args.out).expanduser()
+    if out_dir.suffix:
+        raise SystemExit(
+            "config error: --out is an output directory; artifacts are written inside it as "
+            f"{REPORT_BASENAME}.md, {REPORT_BASENAME}.json, {REPORT_BASENAME}.trajectory.jsonl, "
+            f"{REPORT_BASENAME}.trajectory.json and {REPORT_BASENAME}.checkpoint.jsonl"
+        )
+    out = out_dir / f"{REPORT_BASENAME}.md"
     validate_output_location(workspace, out)
     local_mode = bool(getattr(args, "auto_select_model", False)) or _env_bool("SECREV_AUTO_SELECT_MODEL", False)
     provider, preset_base, api_key, extra_headers, preset_model = _resolve_provider_preset(args)
@@ -210,6 +223,7 @@ def build_config(args: argparse.Namespace) -> RunConfig:
     # Conservative standard rates (including announced January 2027 increase).
     # https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash
     prices = (1.50, 7.50) if provider == "gemini" and model == DEFAULT_GEMINI_MODEL else (0.0, 0.0)
+    resume_raw = getattr(args, "resume_from", None) or os.environ.get("SECREV_RESUME_FROM")
     return RunConfig(
         workspace=workspace,
         out=out,
@@ -230,4 +244,18 @@ def build_config(args: argparse.Namespace) -> RunConfig:
         extra_body=_extra_body(),
         allow_paid=_env_bool("SECREV_ALLOW_PAID", False),
         rotation=parse_provider_rotation(),
+        log_llm_payloads=bool(getattr(args, "log_llm_payloads", False)) or _env_bool("SECREV_LOG_LLM_PAYLOADS", False),
+        resume_from=_resolve_resume_from(resume_raw) if resume_raw else None,
     )
+
+
+def _resolve_resume_from(resume_raw: str) -> Path:
+    """--resume-from takes the source run's output directory; report.checkpoint.jsonl
+    is injected by the code (same constant stem as --out)."""
+    resume_dir = Path(resume_raw).expanduser()
+    if resume_dir.suffix:
+        raise SystemExit(
+            "config error: --resume-from is the source run's output directory; the code "
+            f"reads {REPORT_BASENAME}.checkpoint.jsonl inside it"
+        )
+    return (resume_dir / f"{REPORT_BASENAME}.checkpoint.jsonl").resolve()

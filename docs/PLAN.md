@@ -7,12 +7,10 @@ The assignment in `docs/assignment.txt` takes precedence over optional GPU/provi
 Current focus: ADR-0023 compliance corrections, passing contract tests, documentation
 alignment and a reviewed real-model fixture sample. The pinned repository is still unknown.
 
-Local GPU follow-up (2026-12-01): user retained strict GPU acceptance and prioritized local
-integration. Existing-endpoint setup, shared Make settings, native-stream failure contracts,
-artifact checks and operation progress logs are implemented. Runtime validation is blocked
-before inference: 0.33.3 stalled loading; the approved separate installed-latest container on
-11436 failed its 300s readiness check. Resume runtime diagnosis before rerunning Flask and
-then all four fixtures. Do not count offline passes or setup failures as strict GPU success.
+Local GPU status (2026-12-01): AGENTS.md §17 supersedes the earlier readiness block.
+The narrowed Flask strict GPU test passed in 107.33 seconds on pinned Ollama 0.33.3;
+that is not a current full four-fixture pass or evidence of deep report coverage.
+Current documentation review: see [alignment findings](documentation-review.md).
 
 Hard cap **8 focused hours**. Cut order (assignment): report content depth → described
 portions of Req. 5/7 → memo depth. **Never cut the harness** (Workspace, loop, budget,

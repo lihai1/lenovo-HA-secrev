@@ -47,6 +47,9 @@
             "tool_result",
             "budget_event",
             "context_compaction",
+            "checkpoint",
+            "resume",
+            "openrouter_quota",
             "stop",
             "run_end"
           ],

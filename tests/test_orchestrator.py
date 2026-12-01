@@ -10,10 +10,13 @@ from pathlib import Path
 
 import pytest
 
+from secrev.checkpoint_verify import verify_checkpoint
 from secrev.config import RunConfig
 from secrev.models import Report
 from secrev.orchestrator import Orchestrator, RunResult
+from secrev.providers.base import ChatRequest, ChatResponse, RawToolCall, TokenMeter
 from secrev.providers.fake import FakeProvider, Step, tool_call
+from secrev.providers.openai_compat import FreeModelDailyQuota, OpenAICompatProvider
 from secrev.tools.fs_tools import build_fs_tools
 from secrev.tools.record_tools import build_record_tools
 from secrev.tools.registry import ToolRegistry
@@ -417,6 +420,102 @@ def test_manifest_must_be_seen_before_dependency_record(tmp_path: Path) -> None:
 # --- malformed tool calls: fed back, streak, degradation -------------------------
 
 
+def test_openrouter_startup_quota_survives_constructor(monkeypatch, tmp_path: Path) -> None:
+    cfg = mk_cfg(tmp_path)
+    cfg.provider = "openrouter"
+    cfg.api_key = "test-key"
+    cfg.base_url = "https://openrouter.ai/api/v1"
+
+    def fake_setup(self: Orchestrator, _cfg: RunConfig) -> None:
+        self._openrouter_quota_start = FreeModelDailyQuota(used=1, limit=50, remaining=49)
+
+    monkeypatch.setattr(Orchestrator, "_setup_openrouter", fake_setup)
+    orch = Orchestrator(cfg)
+    assert orch._openrouter_quota_start == FreeModelDailyQuota(used=1, limit=50, remaining=49)
+
+
+def test_openrouter_quota_end_event_includes_delta_and_local_estimate(tmp_path: Path) -> None:
+    class QuotaOpenAIProvider(OpenAICompatProvider):
+        def __init__(self, steps: list[Step]) -> None:
+            super().__init__("http://unused/v1", "test-model")
+            self.fake = FakeProvider(steps)
+
+        def chat(self, req: ChatRequest, on_token: TokenMeter) -> ChatResponse:
+            self.generation_requests += 1
+            return self.fake.chat(req, on_token)
+
+        def fetch_free_model_daily_quota(self) -> FreeModelDailyQuota:
+            return FreeModelDailyQuota(used=42, limit=50, remaining=8)
+
+    steps = [
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "finish",
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["app.py"],
+                        "not_checked": [],
+                        "statement": "statement text",
+                    },
+                    "c2",
+                )
+            ]
+        ),
+    ]
+    cfg = mk_cfg(tmp_path)
+    cfg.provider = "openrouter"
+    provider = QuotaOpenAIProvider(steps)
+    orch = Orchestrator(cfg, provider=provider)
+    orch._openrouter_quota_start = FreeModelDailyQuota(used=40, limit=50, remaining=10)
+    result = orch.run()
+    assert result.outcome == "completed"
+    events = traj_events(result.trajectory_json.with_suffix(".jsonl"))
+    quota_events = [e["payload"] for e in events if e["type"] == "openrouter_quota"]
+    assert quota_events[0]["phase"] == "start"
+    end = quota_events[-1]
+    assert end["run_delta"] == 2
+    assert end["local_generation_posts"] == 2
+    assert end["estimated_used_from_local_posts"] == 42
+    assert end["estimated_remaining_from_local_posts"] == 8
+
+
+def test_invalid_raw_tool_arguments_are_sanitized_in_history(tmp_path: Path) -> None:
+    bad_raw = '{"path": "app.py"'
+    steps = [
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(tool_calls=[RawToolCall(id="badraw", name="read_file", arguments=bad_raw)]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "finish",
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["app.py"],
+                        "not_checked": [],
+                        "statement": "statement text",
+                    },
+                    "c3",
+                )
+            ]
+        ),
+    ]
+    orch, result = run(tmp_path, steps)
+    assert result.outcome == "completed"
+    assistant = next(m for m in orch.messages if m.get("tool_calls") and m["tool_calls"][0]["id"] == "badraw")
+    history_args = assistant["tool_calls"][0]["function"]["arguments"]
+    parsed = json.loads(history_args)  # strict fallback providers require a valid object string
+    assert parsed["_malformed_arguments"] == bad_raw
+    events = traj_events(result.trajectory_json.with_suffix(".jsonl"))
+    response_calls = [
+        call for e in events if e["type"] == "llm_response" for call in (e["payload"]["tool_calls"] or [])
+    ]
+    assert any(call["arguments_raw"] == bad_raw for call in response_calls)
+
+
 def test_malformed_calls_fed_back_not_fatal(tmp_path: Path) -> None:
     steps = [
         Step(tool_calls=[tool_call("read_file", {}, "c1")]),  # schema violation: path missing
@@ -452,12 +551,59 @@ def test_three_consecutive_malformed_degrades(tmp_path: Path) -> None:
     bad = Step(tool_calls=[tool_call("read_file", {}, "cb")])
     _, result = run(tmp_path, [bad, bad, bad], max_iterations=10)
     assert result.outcome == "malformed_output"
+    assert result.report is not None
+    assert result.report.run_metadata.outcome == "malformed_output"
+    assert "3 consecutive malformed responses" in result.report.run_metadata.stop_detail
+    assert result.report.coverage_notes.source == "generated_on_stop"
+    report_md = result.report_md.read_text()
+    assert "outcome: **malformed_output**" in report_md
+    assert "3 consecutive malformed responses" in report_md
     assert result.report_md.exists()  # partial output, not a stack trace
 
 
 def test_text_without_tool_call_counts_as_malformed(tmp_path: Path) -> None:
     text = Step(text="I will just describe things without tools.")
     _, result = run(tmp_path, [text, text, text])
+    assert result.outcome == "malformed_output"
+
+
+def finish_payload() -> dict:
+    return {
+        "coverage_gaps": TEST_COVERAGE_GAPS,
+        "summary": "tiny python script",
+        "checked": ["app.py"],
+        "not_checked": [],
+        "statement": "review complete",
+    }
+
+
+def run_with_provider_name(tmp_path: Path, steps: list[Step], provider_name: str) -> tuple[Orchestrator, RunResult]:
+    cfg = mk_cfg(tmp_path)
+    provider = FakeProvider(steps)
+    provider.name = provider_name
+    orch = Orchestrator(cfg, provider=provider)
+    return orch, orch.run()
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_ollama_plain_text_finish_recovers_through_normal_finish_validation(tmp_path: Path, wrapped: bool) -> None:
+    payload = finish_payload()
+    text = json.dumps({"name": "finish", "arguments": payload} if wrapped else payload)
+    steps = [Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "cr")]), Step(text=text)]
+    _, result = run_with_provider_name(tmp_path, steps, "ollama-native")
+    assert result.outcome == "completed"
+    events = traj_events(tmp_path / "out" / "report.trajectory.jsonl")
+    response = next(e for e in events if e["type"] == "llm_response" and e["payload"].get("text") == text)
+    assert response["payload"]["tool_calls"] == []
+    finish_call = next(e for e in events if e["type"] == "tool_call" and e["payload"]["name"] == "finish")
+    assert finish_call["payload"]["recovered_from_text"] == "plain_text_json"
+    assert json.loads(finish_call["payload"]["arguments_raw"]) == payload
+
+
+def test_plain_text_finish_is_not_recovered_for_non_ollama_provider(tmp_path: Path) -> None:
+    text = json.dumps(finish_payload())
+    steps = [Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "cr")])] + [Step(text=text)] * 3
+    _, result = run(tmp_path, steps, max_iterations=4)
     assert result.outcome == "malformed_output"
 
 
@@ -530,6 +676,10 @@ def test_state_summary_and_one_shot_compaction(tmp_path: Path) -> None:
     events = traj_events(tmp_path / "out" / "report.trajectory.jsonl")
     assert any(e["type"] == "context_compaction" for e in events)
     assert any(e["type"] == "tool_call" and e["payload"]["name"] == "update_state" for e in events)
+    assert (
+        verify_checkpoint(tmp_path / "out" / "report.checkpoint.jsonl", tmp_path / "out" / "report.trajectory.jsonl")
+        == []
+    )
 
 
 def test_missing_state_summary_at_compaction_stops(tmp_path: Path) -> None:
@@ -670,3 +820,67 @@ def test_progress_logs_precede_requests_and_retries_without_source_or_secrets(tm
     assert "Run finished:" in caplog.text
     assert "hunter2" not in caplog.text
     assert cfg.api_key not in caplog.text
+
+
+def test_payload_logging_disabled_by_default(tmp_path, caplog):
+    caplog.set_level("INFO", logger="secrev")
+    steps = [
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "finish",
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["app.py"],
+                        "not_checked": [],
+                        "statement": "statement",
+                    },
+                    "c2",
+                )
+            ]
+        ),
+    ]
+    orch, result = run(tmp_path, steps)
+    assert result.outcome == "completed"
+    assert "LLM request payload begin" not in caplog.text
+    assert "LLM response payload begin" not in caplog.text
+
+
+def test_full_payload_logging_opt_in_and_redacts_api_key(tmp_path, caplog):
+    caplog.set_level("INFO", logger="secrev")
+    cfg = mk_cfg(tmp_path, max_iterations=5)
+    cfg.log_llm_payloads = True
+    cfg.api_key = "credential-must-not-appear"
+    steps = [
+        Step(text="credential-must-not-appear"),
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")]),
+        Step(
+            tool_calls=[
+                tool_call(
+                    "finish",
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["app.py"],
+                        "not_checked": [],
+                        "statement": "statement",
+                    },
+                    "c2",
+                )
+            ]
+        ),
+    ]
+    orch = Orchestrator(cfg, provider=FakeProvider(steps))
+    result = orch.run()
+    assert result.outcome == "completed"
+    assert "LLM request payload begin" in caplog.text
+    assert "LLM response payload begin" in caplog.text
+    assert "static security reviewer" in caplog.text
+    assert "max_tokens" in caplog.text
+    assert "prompt_sha256" in caplog.text
+    assert "arguments_raw" in caplog.text
+    assert "coverage_gaps" in caplog.text
+    assert "credential-must-not-appear" not in caplog.text
+    assert "<redacted-api-key>" in caplog.text

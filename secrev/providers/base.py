@@ -69,12 +69,16 @@ class ProviderError(Exception):
         retry_after: float | None = None,
         retryable: bool = False,
         billable: bool | None = None,
+        metadata: dict[str, Any] | None = None,
     ):
         super().__init__(message)
         self.status = status
         self.billable = billable  # False only for a documented, confirmed unbilled rejection.
         self.retry_after = retry_after
         self.retryable = retryable
+        # Structured transport context (generation index, OpenRouter rate-limit
+        # fields). Never contains credentials.
+        self.metadata = metadata or {}
 
 
 class Provider(Protocol):

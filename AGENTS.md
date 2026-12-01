@@ -49,9 +49,13 @@ ADRs: `docs/adr/`. Diagrams: `docs/diagrams.md`. 8-hour hard cap — harness ove
 | Provider modes | `SECREV_PROVIDER_MODE` (renamed from `SECREV_PROVIDER`) selects local \| openrouter \| gemini; gemini = native `google-genai` SDK (official first-party SDK — categorically distinct from the LiteLLM third-party rejection in 0004), `GEMINI_API_KEY` fail-loud, default `gemini-2.5-flash`; no free-only guard (selecting gemini IS the paid consent, `--budget` hard cap is the rail); no pricing API → `SECREV_PRICE_IN/OUT_PER_MTOK` + warn when unset | OpenAI-compat reuse for Gemini (user chose native SDK), `fake` as a CLI provider (stays test-only) | 0022 |
 | Provider rotation | `SECREV_PROVIDER_ROTATION` (comma-separated modes, e.g. `gemini,local`): on terminal provider failure the orchestrator switches provider (per-provider key/base URL/default model), emits `provider_switch`, continues the run — messages/records/ledger/budget persist; budget prices = worst case across rotation; applies to CLI AND tests | paid tail of OpenRouter models inside the chain (user correction: rotate providers, not LLMs in openrouter), per-call cross-provider load balancing | 0022 |
 | Explicit model = head of chain | explicit `--model`/`SECREV_MODEL` leads the OpenRouter fallback chain, exempt from the free-only guard (choosing it is the consent); free-only chain behind it unchanged | explicit runs alone (replaced: least resilience for the most deliberate users, no cost-safety benefit) | amends 0021 |
+| OpenRouter observability/quota | `--log-llm-payloads`/`SECREV_LOG_LLM_PAYLOADS=1` opt-in full request/response logging (API key redacted, repo source not); every `/chat/completions` POST counted locally incl. retries, metadata calls excluded; `GET /api/v1/key` probed at run start/end for authoritative `free_model_daily_requests`; structured 429 metadata in logs/trajectory; `make test-openrouter` = vuln-flask-app integration test only for now | always-on payload logging (can expose repo secrets), local count as the sole quota truth (misses account usage elsewhere), keeping the 4-fixture + smoke target (quota waste) | 0025 |
+| Run checkpoints/resume | `<stem>.checkpoint.jsonl` exact validated snapshots at completed iteration boundaries; `--resume-from`/`SECREV_RESUME_FROM` creates a linked new artifact set, copies the state-relevant trajectory prefix for resolvable lineage, verifies snapshot hash/compatibility, and tests reconstruct core state from trajectory events | Postgres/SQLite service or embedded DB for this single-workspace CLI (user chose JSONL only), appending after `run_end`/overwriting failed artifacts, pickles or process-memory resume, event-only reconstruction | 0026 |
 | Stringified-JSON arg coercion | strict validation first; on failure, string args that parse as JSON objects/arrays are coerced and re-validated; coerced keys recorded in trajectory `coerced_args` | schema aliases (`file`/`from`/`lines`) — weakens §3.9 strictness; prompt-only fix (hit ernie's capability ceiling) | user decision (option C) |
 | Local GPU runtime | `--auto-select-model`/`SECREV_AUTO_SELECT_MODEL` (renamed from `--local`/`SECREV_LOCAL` to avoid collision with `--provider local`); local provider only, config error otherwise | keep `--local` (ambiguous next to `--provider local`), silently ignore the openrouter combo | 0017 |
 | Local model/runtime | `qwen3:4b-instruct` + no-mmap custom `qwen3:4b-instruct-secrev` at 8k context; native `/api/chat` provider for local mode | default thinking `qwen3:4b` (cannot disable thinking; pollutes history), 16k context (fits but user chose 8k + compaction) | 0017/0019/0020 |
+| Local Ollama runtime pin | `ollama/ollama:0.33.3` + `OLLAMA_LLM_LIBRARY=cuda_v12` by default in the managed container; future upgrades require explicit GPU validation | mutable `latest`/0.40.19 on this WSL2 GTX 1080 (GPU discovery/readiness failure), weakening strict GPU assertions | 0027 |
+| Local plain-text finish recovery | `ollama-native` only: the entire plain-text response must be one valid finish payload; it is validated/dispatched through the normal finish path and marked `recovered_from_text=plain_text_json`; the original `llm_response` remains a no-tool-call text response | broad regex/embedded-JSON recovery, recovery for remote providers, increasing the malformed cap, silently rewriting the original response | 0028 |
 | Context compaction | typed `update_state` every turn + one-shot mechanical checkpoint at 70%; invalid/missing summary at trigger stops `context_overflow` | separate summarizer call, mechanical-only fallback, unlimited compaction | 0020 |
 | Assignment compliance | Deliver-before-ledger limits; nonblank quotes; explicit per-category coverage gaps; full per-attempt trajectory snapshots; actual HTTP streaming; complete-input reservations and conservative failed-call charges; fail-closed pricing; core-loop helper refactor | further provider/GPU expansion before repairing graded contracts; submitting unchanged with only disclosures | 0023 (user chose compliance first, then requested refactoring) |
 
@@ -69,10 +73,10 @@ ADRs: `docs/adr/`. Diagrams: `docs/diagrams.md`. 8-hour hard cap — harness ove
 
 ```
 make setup        # uv sync + ollama pull qwen3:8b (native install)
-make ollama       # Ollama in Docker (user's choice): port 11434, OLLAMA_CONTEXT_LENGTH=32768, CPU-only
+make ollama       # Ollama in Docker: port 11434, pinned 0.33.3, GPU required, 8k context
 make test         # pytest --llm=fake (default, deterministic)
 make test-live    # pytest --llm=local -m live (Ollama on :11434, GPU evidence strict)
-make test-openrouter  # pytest --llm=openrouter: integration suite + smoke vs free tier (fails loudly without OPENROUTER_API_KEY)
+make test-openrouter  # pytest --llm=openrouter: vuln-flask-app integration test only, full payload diagnostics (fails loudly without OPENROUTER_API_KEY)
 make test-gemini   # four native Gemini fixtures; $1 total accounting ceiling, free-tier account
 make lint         # ruff check + ruff format --check
 make schemas      # regenerate docs/schemas from secrev.models
@@ -197,6 +201,18 @@ make preflight-cost WORKSPACE=… PREFLIGHT_ARGS="--gpu-free-mib … [--json]"
   LLM call can overshoot the limit (observed 388 s).
 - RetryPolicy (ADR-0011 / SPEC §3.8) is shared by all providers. Do not change its attempt count
   or caps to fit one local run; the user has already reverted one such hand-edit.
+- OpenRouter `/api/v1/key` free-model daily usage is eventually consistent: a just-finished
+  9-POST run showed only +3 immediately, then settled hours/minutes later. Use local generation
+  POST count for the conservative in-run estimate and `/key` for the authoritative settled value.
+- Strict OpenRouter upstream fallback providers can reject a later request when exact malformed
+  streamed `tool_calls[].function.arguments` are replayed in history. Raw malformed arguments
+  stay exact in trajectory; history wraps them in a valid `_malformed_arguments` object.
+- Ollama 0.40.19 was separately validated on this WSL2 GTX 1080 host and failed before
+  inference/readiness with GPU-discovery problems; do not treat `latest` as interchangeable with
+  the pinned 0.33.3 image. The working managed container uses `OLLAMA_LLM_LIBRARY=cuda_v12`.
+- `qwen3:4b-instruct` often performs normal tool calls but emits final finish JSON as plain text.
+  This is a model-protocol failure. The approved local-only recovery is deliberately narrow and
+  trajectory-visible; it must not be copied to remote providers or broadened to embedded JSON.
 
 ## 8. Task log
 
@@ -230,9 +246,15 @@ make preflight-cost WORKSPACE=… PREFLIGHT_ARGS="--gpu-free-mib … [--json]"
 |   ↳ live smoke fixes | done | ~0:15 | OpenRouter caps the `models` array at **3 entries** (13-entry chain → HTTP 400) → request window is now [primary, one rotating free model, openrouter/free], rotating per LLM turn; discovery filter required output modality exactly `["text"]` (google/lyria music models output text+audio and slipped through); quota-dead smoke verified: clean chain, honest fail-fast with reset time |
 | Provider modes + Gemini + rotation (ADR-0022) | paused | ~0:30 | decision records fully landed (ADR-0022 + amendments + SPEC §2/§3.3/§5/§6 + AGENTS + README + .env); code partial: rename/retry-revert/head-of-chain done, `gemini_native.py` written, google-genai 3.6.1 added; **pending: orchestrator gemini wiring + rotation loop + gemini tests + --llm=gemini axis + Makefile target** |
 | README tool + Makefile usage docs | done | ~0:25 | Documented CLI/provider env knobs, all 11 agent tools and the evidence contract, Makefile test/live/setup/package targets, `PYTEST_ARGS` overrides, provider status, submission gaps, and `vuln-flask-app` e2e examples for local/OpenRouter/Gemini/Docker; verified `make help`, `make lint`, `make test` (225 passed, 1 skipped), and `git diff --check` |
+| OpenRouter observability/quota + narrowed live target (ADR-0025) | done | ~1:30 | Full-payload opt-in logs, generation POST counters, structured 429 metadata, `/key` start/end quota events with local-count estimate, vuln-only `make test-openrouter`; fixed quota-start constructor reset and malformed-argument history replay found by live runs; offline `make test` 238 passed/1 skipped, lint and diff checks clean; live rerun intentionally stopped because free quota settled at 48/50 used |
+| vuln-flask-app local GPU integration (ADR-0027/0028) | done | ~1:00 | Exact narrowed `make test-live` passed in 107.33 s: outcome completed, 24 iterations/LLM calls, 0 retries, 100% VRAM residency, 149/159 GPU-utilization samples >=20% (max 100%). Runtime pinned to Ollama 0.33.3+cuda_v12; narrow plain-text finish recovery approved and trajectory-marked. Offline `make test` 241 passed/1 skipped, `make lint` clean. Caveat: pass validates runtime/protocol/loop, not report depth (0 observations, 1 entry point, explicit trust-boundary gap). |
  decision records landed first (user order); SECREV_PROVIDER→SECREV_PROVIDER_MODE rename; GeminiProvider (native google-genai); SECREV_PROVIDER_ROTATION failover continuing the run; explicit=head-of-chain; retry hand-edit reverted to ADR-0011 spec per user |
 
 ## 9. Handoff: local GPU integration (state at end of session 2026-11-30)
+
+> **Superseded by §17.** The plain-text finish recovery was later user-approved in narrowed form;
+> the RetryPolicy relaxation described below was not kept; Ollama 0.40.19 was validated and failed
+> in this environment. Keep the rest of this section only as historical diagnostic context.
 
 ### Verified
 - GPU path works: GTX 1080 via Docker (NVIDIA toolkit 1.20.2, `--gpus all`).
@@ -384,3 +406,156 @@ Recommendation: D first, then A. Then correct any remaining claims to match meas
 - Strict GPU integration remains unverified in this pass. Final offline validation:
   225 passed, 1 OpenRouter-only test skipped; Ruff lint, format (98 files), shell syntax
   and diff checks passed. No live inference succeeded in this session.
+
+## 16. OpenRouter observability, quota visibility, and narrowed live target (2026-12-01)
+
+- User requested full LLM interaction logs, authoritative OpenRouter 50/day visibility,
+  and a temporarily narrowed live target. Accepted ADR-0025: opt-in full payload logging
+  (`--log-llm-payloads` / `SECREV_LOG_LLM_PAYLOADS=1`), local generation POST counting,
+  and `GET /api/v1/key` quota probes at run start/end.
+- Provider transport now logs dispatch/response-header/first-chunk milestones with
+  process/provider generation numbers and prompt hash. `/models` and `/key` are metadata
+  calls and are not counted as generation POSTs. OpenRouter 429 metadata (limit,
+  remaining, reset, `limit_source`) is parsed into `ProviderError.metadata`, logged, and
+  persisted in retry/failure trajectory events.
+- Orchestrator logs now include run id, trajectory seq, provider/model/fallback context,
+  token/reservation/budget context, served model, tool names, cost, and cumulative calls.
+  Full request/response payload logging is off by default and redacts the configured API
+  key; repository source/model output is intentionally not redacted in diagnostic mode.
+- `make test-openrouter` now runs only
+  `tests/test_integration.py::test_integration_fixture[vuln-flask-app]`, enables payload
+  diagnostics, and excludes the OpenRouter smoke test to conserve free-tier quota.
+- Live validation evidence: the first narrowed live run completed the agent review but exposed
+  that `openrouter_quota` was missing from the trajectory schema; the event type and generated
+  schema were fixed. The second live run no longer crashed on quota events and showed detailed
+  payload/transport logs. It ended as `provider_failure` after upstream fallback rate limiting
+  routed history with model-generated malformed tool arguments to a stricter provider; history
+  replay is now sanitized offline while raw arguments remain exact in trajectory.
+- The second live run also exposed an implementation bug: constructor initialization reset the
+  startup quota after `_setup_openrouter`, so the start event/estimate were missing. That is fixed
+  and regression-tested offline. `/key` showed start 40/50 used, immediate end 43/50 despite 9 local
+  generation POSTs, then later settled at 48/50 used (2 remaining). This demonstrates endpoint lag;
+  the run now logs local-count-derived estimated used/remaining values.
+- Final offline validation: `make test` 238 passed, 1 skipped; `make lint` clean;
+  `git diff --check` clean. No further live rerun was attempted because only 2 free-tier requests
+  remained for the UTC day.
+
+## 17. vuln-flask-app local GPU pass and runtime pin (2026-12-01)
+
+- User asked to loop on the single `vuln-flask-app` local integration test until it worked.
+  Two implementation decisions were explicitly approved/recorded: ADR-0027 pins the managed
+  runtime to Ollama 0.33.3 with `OLLAMA_LLM_LIBRARY=cuda_v12`; ADR-0028 permits only the narrow,
+  trajectory-visible plain-text finish recovery for `ollama-native`.
+- Exact validation command:
+  `make test-live PYTEST_ARGS='-o addopts= -vv --capture=no --log-cli-level=INFO -k vuln-flask-app --basetemp=/tmp/secrev-live-vuln-makefinal'`
+- Result: **1 passed in 107.33 s**. The run itself completed in about 107 s, within the strict
+  300 s fixture budget: outcome `completed`, 24 iterations/LLM calls, 24 tool calls, 2 rejected
+  tool calls, 0 retries, one context compaction, cost $0. GPU evidence: model resident 100%
+  (3693.9 MiB VRAM), 159 utilization samples, 149 samples >=20%, max 100%.
+- The model emitted finish as plain-text JSON twice. Iteration 22 was recovered but rejected by
+  the ordinary finish validator as `incomplete_coverage`; iteration 24 was recovered and accepted.
+  Both `tool_call` events carry `recovered_from_text: plain_text_json`; their corresponding
+  `llm_response` events remain text/no-tool-call responses. This is the intended audit trail.
+- Artifacts: `/tmp/secrev-live-vuln-makefinal/test_integration_fixture_vuln_0/out/`.
+- Important scope caveat: this pass validates the local GPU runtime, strict assertions, grounded
+  tool loop, and finish recovery. It is **not** evidence of a deep security review: the final
+  report has 0 observations, only 1 recorded entry point, and no trust-boundary records (the
+  coverage gap is explicit). Treat semantic completeness/report quality as separate future work.
+- Offline validation after the live pass: `make test` **241 passed, 1 skipped**; `make lint`
+  clean. The skipped test is the OpenRouter-only live test under the fake default.
+
+## 18. JSONL checkpoints and linked resume attempts (2026-12-01)
+
+- User explicitly chose JSONL checkpoint files only, linked new resume attempts, and exact
+  snapshots plus an event-sourced verifier (ADR-0026). Do not substitute Postgres/SQLite,
+  append after `run_end`, overwrite failed artifacts, or use Python pickles/process memory.
+- Implemented `<stem>.checkpoint.jsonl` on every run: one complete validated snapshot per
+  completed iteration containing messages, incremental records, exact ledger state, budget
+  spent, counters, compaction/context state, provider fallback/generation state, original
+  OpenRouter chain-start quota, and a compatibility fingerprint. Trajectory `checkpoint`
+  events are emitted/fsynced before checkpoint lines so durable lines have lineage.
+- `--resume-from`/`SECREV_RESUME_FROM` loads the latest checkpoint, requires the companion
+  trajectory JSONL, copies the state-relevant trajectory prefix into a new artifact set (so
+  old evidence refs resolve), restores fresh objects, emits `resume`, and records
+  `run_metadata.resumed_from`. Compatibility covers workspace/provider/model/base URL/
+  sampling settings/limits/prices/budget/system-prompt hash. Completed/incompatible/corrupt
+  checkpoints fail before inference/output creation.
+- Recorded post-checkpoint `llm_response` events are not copied as state but are added back
+  to the resumed provider generation count because those POSTs may have consumed quota.
+  A crash after dispatch but before a response event cannot be counted.
+- Filesystem tool results now include structured delivered-line/seen-file metadata;
+  `secrev.checkpoint_verify` reconstructs messages, records, ledger, state summary, token
+  totals, counters, and budget/cost consistency from trajectory events. Integration tests
+  verify checkpoints for every fixture; resume tests cover fresh-object recovery, exact
+  report-content equivalence apart from sequence refs, original-artifact immutability,
+  post-compaction resume, rehashed tampering, CLI/env parsing, and OpenRouter chain quota.
+- Offline validation after implementation: `make test` **251 passed, 1 skipped**; schema
+  drift passes with generated `checkpoint.schema.json`. No live OpenRouter rerun was
+  attempted, preserving free-tier quota.
+
+## Documentation alignment review (2026-12-01)
+
+- README is the concise entry point; detailed former README content is preserved in
+  `docs/usage.md`. `docs/diagrams.md` is the overview; all prior detailed diagrams are
+  retained in `docs/architecture-reference.md`. `docs/diagrams-new.md` is historical.
+- CLI `--out` and `--resume-from` take suffix-free directories with fixed `report.*`
+  names; internal config retains a report path. `make docker-run` still passes a `.md`
+  path and is incompatible; `clean-tests` still targets legacy `samples/run.*` files.
+  These are documented gaps, not repaired in this documentation-only task.
+- Gemini is wired in the current checkout, superseding earlier unfinished-provider
+  statements. Rotation remains rejected. Unknown-model CLI zero pricing only warns;
+  avoid blanket fail-closed claims. Confirmed unbilled errors release reservations.
+- Personal reflection, total hours/API spend and missing pinned-repository confirmation
+  were requested from the author; submission/reflection drafts are labeled accordingly.
+- See `docs/documentation-review.md` for evidence, preservation and remaining review items.
+- Validation: offline assignment-contract and checkpoint/resume tests passed; CLI help,
+  local documentation links/anchors, fence balance and diff whitespace checked. Mermaid
+  was not graphically rendered; no live-provider/Docker/full-suite result is claimed.
+
+## Author reflection draft (2026-12-01)
+
+- Author reports surprise at the time required for AI-assisted initial specifications
+  and parallel local/OpenRouter testing; chose OpenRouter as faster and more stable
+  in their testing. Updated `docs/reflection.md` around that account.
+- Inspected five commits and their messages; history supplies technical examples, not
+  proof of focused hours or subjective experience. Prior reflection retained in
+  `docs/reflection-notes.md` as unconfirmed drafting material. Proposed next-time lesson
+  awaits author approval; total hours/spend and pinned repository remain unanswered.
+- Documentation-only change; checked whitespace and reflection length. No runtime tests needed.
+
+## Full documentation restored after author review (2026-12-01)
+
+- Author rejected shortening the main README/diagrams at the expense of visible detail.
+  Full operational README content is restored, with contents navigation, requirement
+  mapping, and component/execution flowcharts. All 11 detailed diagrams and explanatory
+  notes are restored to `docs/diagrams.md`, with a section reading guide.
+- Short alternatives live in `docs/quick-start.md` and `docs/architecture-overview.md`.
+  `docs/usage.md` and `docs/architecture-reference.md` retain compatible section links.
+  This supersedes the earlier layout decision; preserve rich diagrams and explanations.
+- Documentation-only: local links/anchors, Mermaid block preservation and whitespace
+  checked; no runtime code changed or live-provider validation claimed.
+
+## Docker output target correction (2026-12-01)
+
+- User requested fixing `make docker-run` before preparing the final commit message.
+  Target now creates `OUT`, mounts that directory at `/out`, and passes `--out /out`;
+  workspace remains mounted read-only. README and quick-start commands reflect this.
+- Verified Make dry-run plus real recipe execution against a Docker argument-capture
+  stub and CLI config artifact mapping. All five artifacts resolve inside `OUT`.
+  Whitespace check passed; no real Docker/model run claimed. Legacy sample cleanup
+  remains a separate documented gap. No commit or staging performed.
+
+## Commit-message coverage check (2026-12-01)
+
+- Compared staged, unstaged and untracked files with the proposed message. Expanded
+  scope to include directory-based CLI output, error-driven OpenRouter fallback,
+  configured/served-model logging, test artifact locations/cleanup, generated schemas,
+  Gemini test adaptations and editor settings. New documentation files remain untracked;
+  scratch `out/` is not part of the proposed submission commit. No staging/commit performed.
+
+## Final commit preparation (2026-12-01)
+
+- User authorized committing and pushing the reviewed working tree on `main`.
+  Include tracked changes and companion documentation; exclude scratch `out/` artifacts.
+- Pre-commit validation: full offline pytest suite passed (255 passed, 1 skipped),
+  Ruff check and format check passed (115 files), and diff whitespace check passed.

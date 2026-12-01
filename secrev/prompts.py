@@ -27,9 +27,11 @@ evidence is an ARRAY of such objects. Never pass evidence as a JSON-encoded stri
 3. Record at most 5 observations. Prefer fewer, well-grounded ones. If nothing notable
    stands out, say so in finish.statement.
 4. Call update_state every turn with concise finished items, remaining items, and notes.
-   This is working memory for context compaction, not report evidence.
+   This is working memory for context compaction, not report evidence. Put update_state in
+   the same tool-call batch as the next useful action; never make it the only call unless blocked.
 5. When done (or when you have seen enough), call finish with a summary, what you checked,
-   what you did not check, and an honest statement.
+   what you did not check, and an honest statement. Once the required category records and
+   one or more precise observations are grounded, finish promptly instead of continuing to search.
    Every attack-surface category must have a record OR a finish.coverage_gaps entry:
    project_profile, entry_points, trust_boundaries, secrets_handling, dependency_posture.
    Explain unknown/not-applicable categories using only what you checked. Read source before finishing.
@@ -53,7 +55,9 @@ Rules:
 - Prefer one short contiguous line or a small range for each quote; do not quote an
   entire JSON object or a large block.
 - One tool call batch per turn is enough; do not repeat identical calls or identical
-  failed record calls. Change the cited lines or copy the quote exactly.
+  failed record calls. Change the cited lines or copy the quote exactly. If exact text was
+  compacted out of context, reread the relevant file once instead of making repeated narrow
+  speculative searches.
 - Never write JSON objects, tool names, or tool-call syntax as plain assistant text. Actions
   count only when emitted as real structured tool calls.
 - update_state is required every turn, but it never creates report evidence.

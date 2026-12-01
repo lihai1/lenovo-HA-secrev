@@ -93,7 +93,7 @@ def build_state_checkpoint(
             *_items(summary.remaining, "remaining"),
             f"notes: {_clip(summary.notes, 1200) if summary.notes else 'none'}",
             "",
-            "Continue without repeating accepted records. Call update_state every turn.",
+            "Continue without repeating accepted records. Include update_state in the same batch as the next action.",
         ]
     )
     return "\n".join(lines)

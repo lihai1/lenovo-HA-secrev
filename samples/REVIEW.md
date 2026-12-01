@@ -7,23 +7,26 @@ Use [`assignment-flask.md`](assignment-flask.md), the matching
 and [final trajectory](assignment-flask.trajectory.json).
 
 Generated on 2026-12-01 against `tests/fixtures/repos/vuln-flask-app`, using the live
-OpenRouter free fallback chain. Outcome **completed**, 7 iterations / 7 model calls,
-18 tool calls, 0 rejected calls, 0 retries, **31.357 seconds**, **$0.00** with a $0 budget.
-The trajectory records each served model; the configured model alone does not describe
-all seven calls. The input repository was only read, never executed.
+OpenRouter free fallback chain. Outcome **completed**, 4 iterations / 4 model calls,
+16 tool calls, 0 rejected calls, 0 retries, **19.5 seconds**, **$0.00** with a $0 budget.
+The trajectory records each served model (`nvidia/nemotron-3-ultra-550b-a55b:free`,
+`particle-ai/particle-1:free`, `nvidia/nemotron-3.5-lightning:free`); the configured model
+(`baidu/ernie-5.5-flash-preview:free`) alone does not describe the run. The input
+repository was only read, never executed. A `assignment-flask.checkpoint.jsonl` with
+per-iteration resume snapshots is also delivered.
 
 Manual source review:
 
 - The project profile describes the Flask instance and the guarded debug listener;
   the route inventory and trust boundaries identify form/query input entering SQL text.
-- The two SQL observations match f-string/concatenated queries at app.py:24–25 and 38.
-  They contain no exploitation payloads or claims about tested runtime exploitation.
-- Debug configuration is visible at app.py:45. Actual network reachability, deployment
-  controls and debugger access were not tested; the report is static analysis.
-- The secret literal is correctly described as a module variable whose connection to
-  Flask configuration was not established. No session-forgery claim is made.
-- Dependency versions are observed pins; the report explicitly declines to assert CVE status.
-- Coverage names all three files actually read and lists runtime/deployment/database
+- The three observations match the source: f-string SQL at app.py:24–25, concatenated
+  SQL at app.py:38, and debug configuration visible at app.py:45. They contain no
+  exploitation payloads or claims about tested runtime exploitation.
+- The secret literal is correctly described as a module variable not connected to
+  Flask `app.config`. No session-forgery claim is made.
+- Dependency versions are observed pins; the report explicitly declines to assert CVE
+  status. `not_checked` is empty and lists no unsupported absence claims.
+- Coverage names all three files actually read and records runtime/deployment/database
   limitations. The network listener is described in the profile and debug observation,
   rather than duplicated as a separate entry-point record.
 
@@ -33,6 +36,16 @@ in successful read-file tool results. This does not mechanically validate prose 
 
 This is a tiny, intentionally vulnerable fixture. It is not proof of quality on arbitrary
 repositories and is not the missing assignment-pinned repository.
+
+## Quota-limited attempt (2026-12-01, not the submission sample)
+
+An earlier same-day attempt started with 2 of 50 free-tier daily requests remaining and
+was terminated by OpenRouter's terminal `429 openrouter_free_tier_daily` limit at
+iteration 5. It degraded as designed: exit code 3, a partial report with
+`outcome=provider_failure`, the full 429 record, and every record accepted before the
+quota wall. This is live confirmation that free runs are bounded by request count
+(20/min, 50/day), not cost. Its artifacts were overwritten by the successful re-run
+above and are summarized here rather than retained.
 
 ## Retained attempts
 

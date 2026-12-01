@@ -19,7 +19,7 @@ from secrev.config import (
 def ns(**over: object) -> argparse.Namespace:
     base: dict[str, object] = {
         "workspace": "tests/fixtures/repos/vuln-flask-app",
-        "out": "out/report.md",
+        "out": "out/run",
         "budget": 1.0,
         "model": None,
         "base_url": None,
@@ -120,6 +120,20 @@ def test_allow_paid_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "k")
     monkeypatch.setenv("SECREV_ALLOW_PAID", "1")
     assert build_config(ns(provider="openrouter")).allow_paid is True
+
+
+def test_log_llm_payloads_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.delenv("SECREV_LOG_LLM_PAYLOADS", raising=False)
+    assert build_config(ns(provider="openrouter")).log_llm_payloads is False
+
+
+def test_log_llm_payloads_cli_or_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    monkeypatch.delenv("SECREV_LOG_LLM_PAYLOADS", raising=False)
+    assert build_config(ns(provider="openrouter", log_llm_payloads=True)).log_llm_payloads is True
+    monkeypatch.setenv("SECREV_LOG_LLM_PAYLOADS", "1")
+    assert build_config(ns(provider="openrouter")).log_llm_payloads is True
 
 
 def test_auto_select_model_env_enables_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:

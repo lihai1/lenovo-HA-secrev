@@ -1,1 +1,1 @@
-OpenRouter free fallback chain; completed; 7 LLM calls; 31.357 s; budget $0.00; measured token cost $0.00. Actual served models are recorded in assignment-flask.trajectory.json.
+OpenRouter free fallback chain; completed; 4 LLM calls; 19.5 s; budget $0.00; measured token cost $0.00. Actual served models are recorded in assignment-flask.trajectory.json.
