@@ -89,6 +89,10 @@ def render_markdown(report: Report) -> str:
         md.append("")
     if c.statement:
         md.append(f"{c.statement}\n")
+    if c.coverage_gaps:
+        md.append("**Unknown or not applicable:**")
+        md.extend(f"- {category}: {reason}" for category, reason in c.coverage_gaps.items())
+        md.append("")
     if c.files_read:
         md.append("**Files read (from the groundedness ledger):**")
         md.extend(f"- `{f['file_path']}` lines {', '.join(f'{a}-{b}' for a, b in f['ranges'])}" for f in c.files_read)

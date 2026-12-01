@@ -129,3 +129,47 @@ def test_http_error_is_retryable_for_server_failures() -> None:
         make_provider(handler).chat(req(), lambda n: True)
     assert exc.value.status == 500
     assert exc.value.retryable is True
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"message":{"tool_calls":[{"function":{"name":"finish","arguments":{}}}]}}\n',
+        b'{"error":"runner disconnected"}\n',
+        b'not json\n{"done":true}\n',
+    ],
+)
+def test_incomplete_or_invalid_stream_cannot_return_actions(body: bytes) -> None:
+    provider = make_provider(lambda request: httpx.Response(200, content=body))
+    try:
+        with pytest.raises(ProviderError) as exc:
+            provider.chat(req(), lambda count: True)
+        assert exc.value.retryable is True
+    finally:
+        provider.close()
+
+
+def test_tool_only_stream_invokes_abort_and_closes_transport() -> None:
+    class ToolStream(httpx.SyncByteStream):
+        consumed = 0
+        closed = False
+
+        def __iter__(self):
+            for _ in range(10):
+                self.consumed += 1
+                yield b'{"message":{"tool_calls":[{"function":{"name":"finish","arguments":{}}}]}}\n'
+            yield b'{"done":true}\n'
+
+        def close(self):
+            self.closed = True
+
+    stream = ToolStream()
+    provider = make_provider(lambda request: httpx.Response(200, stream=stream))
+    try:
+        response = provider.chat(req(), lambda count: False)
+        assert response.finish_reason == "aborted"
+        assert response.tool_calls == []
+        assert stream.consumed == 1
+        assert stream.closed
+    finally:
+        provider.close()

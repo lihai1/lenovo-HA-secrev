@@ -67,6 +67,8 @@ class GroundednessLedger:
 
     def verify(self, ev: Evidence) -> tuple[bool, str]:
         """(ok, feedback). feedback names the fix when not ok."""
+        if not normalize(ev.quote):
+            return False, "quote must contain non-whitespace source text"
         fr = self._reads.get(ev.file_path)
         if fr is None:
             if ev.file_path in self._seen:

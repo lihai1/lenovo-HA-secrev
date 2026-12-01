@@ -2,8 +2,8 @@
  "schema_version": "2.0",
  "project_profile": {
   "trajectory_refs": [
-   8,
-   16
+   12,
+   20
   ],
   "evidence": [
    {
@@ -25,8 +25,8 @@
   "entry_points": [
    {
     "trajectory_refs": [
-     8,
-     22
+     12,
+     26
     ],
     "kind": "api_route",
     "description": "GET /ping takes a host query parameter and passes it to a shell command",
@@ -40,8 +40,8 @@
    },
    {
     "trajectory_refs": [
-     8,
-     24
+     12,
+     28
     ],
     "kind": "api_route",
     "description": "GET /eval evaluates an arbitrary expression from the query string",
@@ -57,9 +57,9 @@
   "trust_boundaries": [],
   "secrets_handling": {
    "trajectory_refs": [
-    8,
     12,
-    18
+    16,
+    22
    ],
    "evidence": [
     {
@@ -82,8 +82,8 @@
  "observations": [
   {
    "trajectory_refs": [
-    8,
-    26
+    12,
+    30
    ],
    "title": "Command injection in GET /ping",
    "confidence": "high",
@@ -98,8 +98,8 @@
   },
   {
    "trajectory_refs": [
-    8,
-    30
+    12,
+    34
    ],
    "title": "Arbitrary code execution via eval in GET /eval",
    "confidence": "high",
@@ -136,6 +136,15 @@
     ]
    },
    {
+    "file_path": "package.json",
+    "ranges": [
+     [
+      1,
+      10
+     ]
+    ]
+   },
+   {
     "file_path": "server.js",
     "ranges": [
      [
@@ -144,18 +153,23 @@
      ]
     ]
    }
-  ]
+  ],
+  "coverage_gaps": {
+   "trust_boundaries": "Not assessed in this scripted review; no completeness claim for this category.",
+   "dependency_posture": "Not assessed in this scripted review; no completeness claim for this category."
+  }
  },
  "run_metadata": {
-  "run_id": "83d82f0b9e8a",
+  "run_id": "70cca0c7d8a7",
   "provider": "fake",
   "model": "fake-scripted",
-  "iterations": 7,
+  "iterations": 8,
   "prompt_tokens": 17700,
   "completion_tokens": 670,
   "cost_usd": 0.0,
   "budget_usd": 10.0,
   "outcome": "completed",
-  "stop_detail": "finish tool accepted"
+  "stop_detail": "finish tool accepted",
+  "served_models": []
  }
 }

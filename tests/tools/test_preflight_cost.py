@@ -23,9 +23,9 @@ FIXTURES = ROOT / "tests" / "fixtures" / "repos"
 def test_fixed_prompt_estimate_pins_system_and_schema_overhead() -> None:
     fixed = fixed_prompt_estimate()
     assert fixed["tool_count"] == 11
-    assert fixed["system_prompt_chars"] == 2676
-    assert fixed["tool_schema_chars"] == 8581
-    assert fixed["fixed_tokens_est"] == 3753
+    assert fixed["system_prompt_chars"] == 3952
+    assert fixed["tool_schema_chars"] == 8884
+    assert fixed["fixed_tokens_est"] == 4279
 
 
 def test_scan_vuln_flask_app_reads_all_files_through_real_tool_formatting() -> None:
@@ -45,9 +45,9 @@ def test_scan_adversarial_repo_accounts_for_large_file_and_binary_rejection() ->
     scan = scan_workspace(FIXTURES / "adversarial-repo")
     assert scan["files_listed"] == 4
     assert scan["files_read"] == 3
-    assert scan["read_calls"] == 12
+    assert scan["read_calls"] == 17
     assert scan["lines_read"] == 2018
-    assert scan["tool_output_tokens_est"] == 33113
+    assert scan["tool_output_tokens_est"] == 33334
     assert scan["rejected_files"][0]["path"] == "blob.bin"
     assert scan["rejected_files"][0]["error_kind"] == "path_rejected"
 

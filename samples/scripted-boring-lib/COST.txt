@@ -1,1 +1,1 @@
-provider: fake-scripted (deterministic pipeline demo, not a real-model run) | outcome: completed | cost: $0.00 | iterations: 4
+provider: fake-scripted (deterministic pipeline demo, not a real-model run) | outcome: completed | cost: $0.00 | iterations: 5

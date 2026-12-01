@@ -8,13 +8,13 @@ import os
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 DEFAULT_LOCAL_MODEL = "qwen3:8b"
 DEFAULT_LOCAL_BASE_URL = "http://localhost:11434/v1"
 # documentation only; the native SDK manages its own endpoint
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_OPENROUTER_MODEL = "baidu/ernie-5.5-flash-preview:free"
 # Preferred free fallback chain (ADR-0021). Slugs verified live against /models on
@@ -34,6 +34,7 @@ PROVIDERS = ("local", "openrouter", "gemini")
 
 
 class RunConfig(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     workspace: Path
     out: Path
     budget: float = Field(ge=0)
@@ -54,6 +55,8 @@ class RunConfig(BaseModel):
     allow_paid: bool = False
     fallback_models: list[str] = Field(default_factory=list)
     rotation: list[str] = Field(default_factory=list)  # ADR-0022 provider failover order
+    # ADR-0025: explicit diagnostic mode; full payloads may contain repository secrets.
+    log_llm_payloads: bool = False
 
 
 def parse_preferred_free_models() -> list[str]:
@@ -172,19 +175,41 @@ def _extra_body() -> dict[str, Any]:
     return body
 
 
+def output_paths(out: Path) -> dict[str, Path]:
+    """All artifacts share one stem, including names containing multiple dots."""
+    stem = out.with_suffix("") if out.suffix else out
+    return {
+        "report_md": Path(f"{stem}.md"),
+        "report_json": Path(f"{stem}.json"),
+        "trajectory_jsonl": Path(f"{stem}.trajectory.jsonl"),
+        "trajectory_json": Path(f"{stem}.trajectory.json"),
+    }
+
+
+def validate_output_location(workspace: Path, out: Path) -> None:
+    """Trusted CLI output must still never overwrite the read-only target."""
+    root = workspace.resolve()
+    paths = list(output_paths(out).values())
+    paths.append(Path(f"{output_paths(out)['trajectory_json']}.tmp"))
+    if any(path.resolve().is_relative_to(root) for path in paths):
+        raise SystemExit("config error: --out and all derived artifacts must be outside --workspace")
+
+
 def build_config(args: argparse.Namespace) -> RunConfig:
     workspace = Path(args.workspace).expanduser().resolve()
     if not workspace.is_dir():
         raise SystemExit(f"config error: --workspace {workspace} is not a directory")
     out = Path(args.out).expanduser()
-    if out.parent and not out.parent.exists():
-        out.parent.mkdir(parents=True, exist_ok=True)
+    validate_output_location(workspace, out)
     local_mode = bool(getattr(args, "auto_select_model", False)) or _env_bool("SECREV_AUTO_SELECT_MODEL", False)
     provider, preset_base, api_key, extra_headers, preset_model = _resolve_provider_preset(args)
     if local_mode and provider != "local":
         raise SystemExit(f"config error: --auto-select-model only applies to provider=local, got provider={provider!r}")
     env_model = os.environ.get("SECREV_MODEL")
     model = args.model or env_model or preset_model
+    # Conservative standard rates (including announced January 2027 increase).
+    # https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash
+    prices = (1.50, 7.50) if provider == "gemini" and model == DEFAULT_GEMINI_MODEL else (0.0, 0.0)
     return RunConfig(
         workspace=workspace,
         out=out,
@@ -196,8 +221,8 @@ def build_config(args: argparse.Namespace) -> RunConfig:
         max_iterations=args.max_iterations,
         max_wall_seconds=args.max_wall_seconds,
         max_tokens=args.max_tokens,
-        price_in_per_mtok=_env_float("SECREV_PRICE_IN_PER_MTOK", 0.0),
-        price_out_per_mtok=_env_float("SECREV_PRICE_OUT_PER_MTOK", 0.0),
+        price_in_per_mtok=_env_float("SECREV_PRICE_IN_PER_MTOK", prices[0]),
+        price_out_per_mtok=_env_float("SECREV_PRICE_OUT_PER_MTOK", prices[1]),
         context_tokens=int(_env_float("SECREV_CONTEXT_TOKENS", 8192 if local_mode else 32768)),
         local_mode=local_mode,
         provider=provider,

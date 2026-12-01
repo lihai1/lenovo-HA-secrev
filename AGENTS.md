@@ -53,6 +53,7 @@ ADRs: `docs/adr/`. Diagrams: `docs/diagrams.md`. 8-hour hard cap — harness ove
 | Local GPU runtime | `--auto-select-model`/`SECREV_AUTO_SELECT_MODEL` (renamed from `--local`/`SECREV_LOCAL` to avoid collision with `--provider local`); local provider only, config error otherwise | keep `--local` (ambiguous next to `--provider local`), silently ignore the openrouter combo | 0017 |
 | Local model/runtime | `qwen3:4b-instruct` + no-mmap custom `qwen3:4b-instruct-secrev` at 8k context; native `/api/chat` provider for local mode | default thinking `qwen3:4b` (cannot disable thinking; pollutes history), 16k context (fits but user chose 8k + compaction) | 0017/0019/0020 |
 | Context compaction | typed `update_state` every turn + one-shot mechanical checkpoint at 70%; invalid/missing summary at trigger stops `context_overflow` | separate summarizer call, mechanical-only fallback, unlimited compaction | 0020 |
+| Assignment compliance | Deliver-before-ledger limits; nonblank quotes; explicit per-category coverage gaps; full per-attempt trajectory snapshots; actual HTTP streaming; complete-input reservations and conservative failed-call charges; fail-closed pricing; core-loop helper refactor | further provider/GPU expansion before repairing graded contracts; submitting unchanged with only disclosures | 0023 (user chose compliance first, then requested refactoring) |
 
 ## 4. Invariants (break one = bug)
 
@@ -72,6 +73,7 @@ make ollama       # Ollama in Docker (user's choice): port 11434, OLLAMA_CONTEXT
 make test         # pytest --llm=fake (default, deterministic)
 make test-live    # pytest --llm=local -m live (Ollama on :11434, GPU evidence strict)
 make test-openrouter  # pytest --llm=openrouter: integration suite + smoke vs free tier (fails loudly without OPENROUTER_API_KEY)
+make test-gemini   # four native Gemini fixtures; $1 total accounting ceiling, free-tier account
 make lint         # ruff check + ruff format --check
 make schemas      # regenerate docs/schemas from secrev.models
 make run WORKSPACE=… OUT=… BUDGET=… [PROVIDER=local|openrouter]
@@ -90,6 +92,44 @@ make preflight-cost WORKSPACE=… PREFLIGHT_ARGS="--gpu-free-mib … [--json]"
 - Verify with the task's "Done when" column before marking done.
 
 ## 7. Learned facts / gotchas (append-only)
+
+- Compliance repair (2026-12-01, ADR-0023) supersedes the audit's xfail status below:
+  all six regressions are ordinary passing tests. Core loop now calls named context,
+  reservation/retry and response-accounting helpers. Output paths cannot resolve into
+  the reviewed workspace. Unknown/failed/aborted paid usage retains its reservation;
+  retries are re-clamped and independently logged. Catalog pricing fails closed.
+- Current real sample: `samples/assignment-flask.*`, completed in 31.357 s, 7 model calls,
+  18 tool calls, $0.00. All report evidence replays from delivered trajectory source;
+  manual review and earlier attempts are documented in `samples/REVIEW.md`. New test
+  checks JSON/Markdown equality and JSONL/final-event equality. Scripted samples are
+  regenerated demos, not evidence of model reasoning. Pinned repository remains absent.
+- Gemini and provider rotation remain accepted but unfinished; selecting them now fails
+  explicitly. Do not describe them as operational or revive --llm=gemini docs prematurely.
+- Paid reservation uses complete UTF-8 serialized request input plus framing allowance,
+  independent of context chars/3. Cost on uncertain calls is a conservative upper bound,
+  not an invoice. Client.post buffers even when JSON says stream=true; use send(stream=True).
+- Prompt corrections improve but cannot guarantee semantic grounding. Live follow-up
+  caught both an unconnected literal described as a framework key and an unsupported
+  absence claim in not_checked; preserve original traces and review new samples manually.
+
+- Assignment-source audit (2026-12-01): `tests/test_assignment_contracts.py` tracks six
+  reproduced gaps with strict xfails (use `--runxfail` to expose them): ledger records
+  content beyond the 8000-character delivered tool result; whitespace-only evidence
+  normalizes to an empty match; finish can complete without reading any files or mapping
+  attack surface; trajectory omits initial system instructions; paid input reservation
+  excludes tool schemas; OpenAICompat `Client.post` buffers the response before the
+  budget callback, so its apparent stream abort happens after network consumption.
+- Assignment-source audit: existing OpenRouter sample includes an exploit payload
+  (brief forbids payloads), unsupported advisory claims, and a session-forgery claim
+  for a module-level SECRET_KEY never assigned to Flask config. Citation matching does
+  not validate claim semantics. README's "fabrication is mechanically impossible" is
+  overstated. Do not silently edit historical trajectory to make the sample look valid.
+- Assignment-source audit: recorded task durations before this audit total 880 minutes
+  (~14h40), inconsistent with README's ~8h. This is recorded estimates, not independent
+  elapsed-time measurement. Correct the submission disclosure honestly; the brief's
+  8-hour cap is explicit. GPU residency/utilization and multi-provider rotation are
+  project goals, not assignment requirements. The supplied brief still lacks a pinned
+  repository identifier. Gemini/rotation docs describe accepted but unwired behavior.
 
 - Ollama's `/v1` endpoint cannot set context length per request; set
   `OLLAMA_CONTEXT_LENGTH` on the server.
@@ -162,6 +202,8 @@ make preflight-cost WORKSPACE=… PREFLIGHT_ARGS="--gpu-free-mib … [--json]"
 
 | Task | Status | Actual time | Notes |
 | --- | --- | --- | --- |
+| Assignment compliance repairs + core refactor (2026-12-01) | done | — | ADR-0023; six audit regressions fixed, additional retry/delivery/output/sample contracts, complete request snapshots, truthful docs and time disclosure; reviewed live fixture sample $0. Pinned repo remains unavailable; no new full GPU or Docker validation claimed. |
+| Assignment-source requirements/test audit (2026-12-01) | done | — | Added six strict-xfail reproductions; expanded all four fixture integrations to verify attack-surface citations and successful source-call references. Implementation fixes remain outstanding; no new live-provider or Docker validation claimed. |
 | Spec rev 2 (decisions with user) | done | — | 16 ADRs accepted; see §3 |
 | T01 skeleton | done | ~0:25 | uv_build needs `module-root = ""` for flat layout; README.md must exist (pyproject readme ref) |
 | T02 workspace + adversarial tests | done | ~0:50 | 30 contract tests green, ruff clean |
@@ -187,6 +229,7 @@ make preflight-cost WORKSPACE=… PREFLIGHT_ARGS="--gpu-free-mib … [--json]"
 | Free-model fallback chain (ADR-0021) | done | ~0:50 | `models`+`route:fallback` on default path; preferred env + discovery (6h cache) + catch-all; chain filtered against catalog (missing→drop+warn, paid→exit 2); startup pricing → BudgetTracker; served model in trajectory + report; explicit model runs alone; docs audit gaps closed (coercion §3 row, SPEC §3.9, ADR-0018 amendment) |
 |   ↳ live smoke fixes | done | ~0:15 | OpenRouter caps the `models` array at **3 entries** (13-entry chain → HTTP 400) → request window is now [primary, one rotating free model, openrouter/free], rotating per LLM turn; discovery filter required output modality exactly `["text"]` (google/lyria music models output text+audio and slipped through); quota-dead smoke verified: clean chain, honest fail-fast with reset time |
 | Provider modes + Gemini + rotation (ADR-0022) | paused | ~0:30 | decision records fully landed (ADR-0022 + amendments + SPEC §2/§3.3/§5/§6 + AGENTS + README + .env); code partial: rename/retry-revert/head-of-chain done, `gemini_native.py` written, google-genai 3.6.1 added; **pending: orchestrator gemini wiring + rotation loop + gemini tests + --llm=gemini axis + Makefile target** |
+| README tool + Makefile usage docs | done | ~0:25 | Documented CLI/provider env knobs, all 11 agent tools and the evidence contract, Makefile test/live/setup/package targets, `PYTEST_ARGS` overrides, provider status, submission gaps, and `vuln-flask-app` e2e examples for local/OpenRouter/Gemini/Docker; verified `make help`, `make lint`, `make test` (225 passed, 1 skipped), and `git diff --check` |
  decision records landed first (user order); SECREV_PROVIDER→SECREV_PROVIDER_MODE rename; GeminiProvider (native google-genai); SECREV_PROVIDER_ROTATION failover continuing the run; explicit=head-of-chain; retry hand-edit reverted to ADR-0011 spec per user |
 
 ## 9. Handoff: local GPU integration (state at end of session 2026-11-30)
@@ -232,3 +275,112 @@ Recommendation: D first, then A. Then correct any remaining claims to match meas
 - Live: `SECREV_BASE_URL=http://localhost:11435/v1 python3 -m pytest --llm=local -m live tests/test_integration.py -q`
 - Fake: `python3 -m pytest --llm=fake -q`; lint: `uv run ruff check secrev tests`
 - Container: `ollama-gpu-test` on 11435; model `qwen3:4b-instruct-secrev`.
+
+## 10. Final compliance validation (2026-12-01)
+
+- Supersedes the historical fake-suite status in §9: project Python 3.12.13,
+  `pytest --llm=fake -ra`: **181 passed, 1 skipped** (OpenRouter-only live test).
+  Ruff check, format check (94 files), and `git diff --check` passed.
+- The suite includes schema drift and saved live-artifact validation: JSON/Markdown
+  consistency, finalized trajectory/JSONL agreement, and replayed citation grounding.
+- Recommended real sample: `samples/assignment-flask.*`; completed in 31.357 s,
+  7 model calls, 18 tool calls, no rejected calls/retries, $0. See `samples/REVIEW.md`
+  for manual review and limitations of the retained earlier attempts.
+- No fresh Docker or strict local GPU suite was run in this compliance pass. The pinned
+  assignment repository is still unspecified, and the historical eight-hour cap was exceeded.
+
+## 11. Gemini test target implementation (2026-12-01)
+
+- `make test-gemini` / `pytest --llm=gemini tests/test_integration.py` now exercise
+  native Gemini through the orchestrator on all four fixtures. CLI env/model/pricing
+  resolution is reused; missing `GEMINI_API_KEY` fails. No GPU requirements.
+- ADR-0022 Gemini wiring and offline SDK contracts are implemented; provider rotation
+  remains pending and explicitly rejected. Preserve the accepted model/SDK choice.
+- Native tool results resolve call IDs to function names; signature-bearing model parts
+  survive JSON trajectory/history roundtrips; thinking usage is counted. Tool/thought/text
+  output is metered, streams close on abort/error, truncated streams fail for retry.
+- User supplied a free-tier Gemini key. The first network run returned 404: the
+  accepted `gemini-2.5-flash` is unavailable to new users, despite appearing in the
+  model catalog. API recommends `gemini-3.8-flash`; default change awaits user choice.
+- User requested a $1 maximum. Make run defaults to $1; Gemini integration suite
+  splits $1 into $0.25 per fixture and requires positive accounting rates even for
+  free-tier keys. No paid fallback or billing changes. SDK retries disabled so each
+  real retry goes through the orchestrator’s reservation.
+- Final offline validation for Gemini target/budget follow-up: Python 3.12,
+  200 passed, 1 OpenRouter-only live test skipped; Ruff lint/format and diff checks pass.
+  Live `make test-gemini` reached the API but all four fixtures failed at the model
+  availability gate (404); no completed Gemini run is claimed.
+
+## 12. Approved Gemini default (2026-12-01)
+
+- User explicitly approved `gemini-3.8-flash` after 2.5 returned 404. ADR-0024
+  supersedes the default model in ADR-0022 and the pending decision in §11.
+- Default model uses conservative $1.50/$7.50 per-million input/output-token
+  accounting (January 2027 announced rates); actual free-tier billing is expected
+  to be $0. Suite ceiling remains $1 total; no paid fallback.
+
+- Gemini 3.8 live attempts exposed a missing synthetic initial user turn in history;
+  fixed replay and added a regression. Retried suite ($0.75 total allowance) encountered
+  repeated Google 503 high-demand errors; first fixture finalized provider_failure,
+  second was interrupted after prolonged retry latency. No full live pass claimed.
+- User correctly questioned failed-request costs. Google explicitly documents HTTP
+  4xx/5xx as unbilled (still count against quota). ProviderError now carries optional
+  billable status; Gemini SDK HTTP rejections before chunks release reservations.
+  Unknown transport/stream failures retain the upper bound. Other providers unchanged.
+- Final offline validation: 214 passed, 1 skipped; lint, formatting and diff checks pass.
+  Historical failed-run trajectories retain their original conservative accounting.
+
+## 13. Verbose Makefile tests (2026-12-01)
+
+- All four pytest Make targets share `PYTEST_ARGS`: clear the project quiet addopts,
+  use `-vv`, disable capture, and show live INFO logs. `PYTHONUNBUFFERED=1` flushes
+  Python output promptly. Override with `make test PYTEST_ARGS="..."` if needed.
+- Existing running pytest processes keep their original settings; restart the target
+  to use these flags. Verbosity displays emitted logs, not per-token progress.
+
+## 14. User terminal run diagnosis (2026-12-01)
+
+- Matched terminal's 4 failures / 454.10 s to `/tmp/pytest-of-lihai/pytest-210`.
+  Gemini requests/retries: adversarial 5/4, boring 9/7, node 5/4, Flask 5/4.
+  Total 24 requests, 19 retries, one successful response (boring first iteration).
+- Google 429 details explicitly name 20 requests/day/project/model free-tier quota,
+  with RetryInfo around 19,600–19,860 seconds; 503 high-demand errors also occur.
+  Gemini currently does not parse that RetryInfo, so short retries waste quota/time
+  after known daily exhaustion. Recommend terminal daily-quota classification.
+- Initial system prompt 3,952 chars; 11 tools; serialized interchange messages+tools
+  13,389 chars. Google measured 3,372 prompt tokens on the successful initial request.
+  Budget `est_prompt_tokens` 16,043 is a byte-based upper bound, not tokenizer output.
+  Boring second turn: 15,607 serialized chars, bound 18,645, no returned actual usage.
+- All stops were provider_failure, not context overflow or dollar exhaustion.
+  Accounting total $0.006213 for the one successful response; rejected calls $0.
+
+## 15. Strict local GPU integration and progress logs (2026-12-01)
+
+- User chose assignment compliance plus strict GPU goals, with this session focused on
+  local integration. Keep all four completed outcomes, 300s per fixture, >=50% VRAM
+  residency and >=3 utilization samples >=20%; no thresholds or retry policy were relaxed.
+- `make test-live-existing OLLAMA_API_ROOT=http://localhost:11435` now supports an
+  existing endpoint without replacing containers/models. Setup and pytest share endpoint,
+  model (`qwen3:4b-instruct-secrev`) and 8k context. Readiness/warm-up precede fixture timing.
+  Managed setup remains on 11434 and refuses conflicting endpoint/model settings.
+- Added timestamped CLI INFO logs before model requests, GPU planning, tools, retry waits,
+  compaction and artifact writes; completion logs include elapsed times. Ollama logs
+  response-header/first-chunk milestones. Setup logs readiness every ~15s and announces
+  downloads/model creation/warm-up. Progress logs omit source/prompt/credential payloads.
+- Four reproduced native-stream regressions fixed: missing done, invalid JSON, streamed
+  error objects and tool-only abort metering. Incomplete streams cannot dispatch actions.
+  Integration verifies exact delivered citation ranges, full tool results for escape markers,
+  Markdown/JSON and JSONL/final trajectory equality; local runs save gpu-metrics.json.
+- Live diagnostic on original 0.33.3 `ollama-gpu-test` (11435) stalled in GPU discovery/model
+  startup before any response; interrupted after 236.20s. Trace remains at pytest-214.
+  Restart did not promptly restore readiness. This is not a completed fixture or pass.
+- User approved testing the already-installed latest image separately. Created
+  `secrev-ollama-validation` on loopback port 11436 with the existing model volume, GPU,
+  8192 context and 15m load timeout; image ID 7e8c7ba387b1. Its 300s readiness check failed
+  before inference with reset connections and no startup logs. Version was not obtained.
+  Original container is preserved but stopped to avoid competing GPU loads; new container
+  is left running. User declined the terminating SIGQUIT stack-dump diagnostic; do not
+  perform it without renewed authorization. No Docker/WSL host reset was attempted.
+- Strict GPU integration remains unverified in this pass. Final offline validation:
+  225 passed, 1 OpenRouter-only test skipped; Ruff lint, format (98 files), shell syntax
+  and diff checks passed. No live inference succeeded in this session.

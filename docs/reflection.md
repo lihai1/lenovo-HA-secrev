@@ -1,29 +1,26 @@
-# Reflection (half a page)
+# Reflection
 
-**What surprised me.** The hardest part of building an agent was not the loop — the loop
-is ~200 lines and boring by design. It was making a *small* model produce small, valid,
-structured outputs. The original design had the model emit one monolithic `finish`
-payload containing the whole attack surface. Watching an 8B model try to emit 40 lines of
-nested JSON with exact line numbers made the failure mode obvious: not refusal, but
-confident near-misses — a quote paraphrased by two words, a line number off by one. The
-fix was architectural, not prompt engineering: split the payload into many tiny
-`record_*` calls, each validated and ledger-checked at call time. The same change made
-budget-exhausted runs produce *better* reports, because everything accepted before the
-stop is already in the report — no final assembly step to lose.
+The most useful surprise was that incremental records solved two problems at once:
+small models had less nested JSON to emit, and a stopped run retained every accepted
+record without needing one final successful model response. Schema feedback and partial
+output mattered more than adding another tool.
 
-**What I got wrong on the first attempt.** The grounding check. My first version accepted
-a citation if its range *overlapped* anything the agent had read. That is a loophole: a
-model citing lines 40–55 after reading 1–50 gets 5 fabricated lines past the check. The
-containment-plus-verbatim-quote rule caught a second, subtler bug in my own test suite
-before it ever reached a model: my scripted transcripts contained quotes that did not
-appear in the fixture files, and the ledger rejected them. The anti-fabrication mechanism
-worked — against me, first.
+The grounding design needed more scrutiny than I first gave it. Containment is stronger
+than overlapping line ranges, but even containment was insufficient when the ledger
+registered text before a later truncation removed it from the model's response. The
+assignment audit reproduced a citation to a line the model never received. Moving the
+delivery boundary before ledger registration fixed the actual contract. A valid quote
+still does not establish that the model's explanation follows from it; the real sample
+made that distinction concrete.
 
-**What I would revisit.** Full-history context. It is the simplest correct choice and the
-right one for an 8-hour build, but the prompt grows quadratically, and on a small-context
-local model the run dies of `context_overflow` before the iteration cap on larger repos.
-The elision design (compact state summary + last-K turns + stubs for old tool results) is
-a contained change in the message builder — the loop would not change — and it is the
-first thing I would build with another week. Second: I would budget *wall-clock* as a
-first-class citizen alongside dollars from the start; on a CPU-only local model, latency,
-not cost, is what actually stops a run.
+Another incorrect assumption was that requesting `stream: true` made the HTTP client
+stream. Its buffered `post` consumed the response before the budget callback. A transport
+regression that counts consumed chunks exposed what the earlier callback test missed.
+Failed calls also need conservative accounting because missing usage is not proof of
+zero cost.
+
+I would revisit scope discipline first. The recorded work exceeded the assignment's
+8-hour cap while provider fallback and GPU tuning expanded. Those features did not repair
+the core grading risks. The next iteration should establish the read-only, evidence,
+budget and trajectory contracts first, produce a thin real-model report, and stop at the
+time cap with an accurate disclosure. The current README acknowledges that overrun.

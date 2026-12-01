@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+
+from pydantic import ValidationError
 
 from . import __version__
 from .config import build_config, load_dotenv_file
@@ -44,9 +47,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     load_dotenv_file()  # .env in cwd is fallback-only; real environment wins
     args = parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         cfg = build_config(args)
-    except SystemExit as e:
+    except (SystemExit, ValidationError) as e:
+        if isinstance(e, ValidationError):
+            print(f"config error: {e}", file=sys.stderr)
+            return 2
         if e.code not in (0, None):
             print(e, file=sys.stderr)
             return 2
@@ -58,6 +66,9 @@ def main(argv: list[str] | None = None) -> int:
         orchestrator = Orchestrator(cfg)
     except LocalRuntimeError as e:
         print(f"local runtime error: {e}", file=sys.stderr)
+        return 2
+    except SystemExit as e:
+        print(e, file=sys.stderr)
         return 2
     result = orchestrator.run()
     return 0 if result.outcome == "completed" else 3

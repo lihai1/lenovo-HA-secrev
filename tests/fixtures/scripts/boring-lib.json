@@ -1,20 +1,93 @@
 [
-  {"tool_calls": [{"name": "list_dir", "arguments": {"path": ".", "depth": 2}}], "usage": {"prompt_tokens": 700, "completion_tokens": 40}},
-  {"tool_calls": [{"name": "read_file", "arguments": {"path": "strutil.py"}}], "usage": {"prompt_tokens": 1200, "completion_tokens": 40}},
-  {"tool_calls": [
-    {"name": "record_project_profile", "arguments": {
-      "languages": ["python"],
-      "frameworks": [],
-      "how_it_runs": "Imported as a library; no entry points, no I/O, no network",
-      "evidence": [{"file_path": "strutil.py", "line_start": 7, "line_end": 8, "quote": "def shout(text: str) -> str:"}]
-    }}
-  ], "usage": {"prompt_tokens": 1500, "completion_tokens": 90}},
-  {"tool_calls": [
-    {"name": "finish", "arguments": {
-      "summary": "Pure string utility library with three functions; no security-relevant surface found.",
-      "checked": ["strutil.py (all 19 lines)", "README.md"],
-      "not_checked": [],
-      "statement": "Nothing notable stood out: no input parsing, no network, no secrets, no dependencies. Here is what I checked and why: the only source file in full, plus the README."
-    }}
-  ], "usage": {"prompt_tokens": 1900, "completion_tokens": 80}}
+  {
+    "tool_calls": [
+      {
+        "name": "list_dir",
+        "arguments": {
+          "path": ".",
+          "depth": 2
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 700,
+      "completion_tokens": 40
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": "README.md"
+        }
+      }
+    ]
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": "strutil.py"
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 1200,
+      "completion_tokens": 40
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "record_project_profile",
+        "arguments": {
+          "languages": [
+            "python"
+          ],
+          "frameworks": [],
+          "how_it_runs": "Imported as a library; no entry points, no I/O, no network",
+          "evidence": [
+            {
+              "file_path": "strutil.py",
+              "line_start": 7,
+              "line_end": 8,
+              "quote": "def shout(text: str) -> str:"
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 1500,
+      "completion_tokens": 90
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "finish",
+        "arguments": {
+          "summary": "Pure string utility library with three functions; no security-relevant surface found.",
+          "checked": [
+            "strutil.py (all 19 lines)",
+            "README.md"
+          ],
+          "not_checked": [],
+          "statement": "Nothing notable stood out: no input parsing, no network, no secrets, no dependencies. Here is what I checked and why: the only source file in full, plus the README.",
+          "coverage_gaps": {
+            "entry_points": "Not assessed in this scripted review; no completeness claim for this category.",
+            "trust_boundaries": "Not assessed in this scripted review; no completeness claim for this category.",
+            "secrets_handling": "Not assessed in this scripted review; no completeness claim for this category.",
+            "dependency_posture": "Not assessed in this scripted review; no completeness claim for this category."
+          }
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 1900,
+      "completion_tokens": 80
+    }
+  }
 ]

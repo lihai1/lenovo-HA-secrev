@@ -1,0 +1,287 @@
+{
+ "schema_version": "2.0",
+ "project_profile": {
+  "trajectory_refs": [
+   12,
+   18
+  ],
+  "evidence": [
+   {
+    "file_path": "app.py",
+    "line_start": 9,
+    "line_end": 9,
+    "quote": "SECRET_KEY = \"super-secret-key-123\"  # noqa: S105 — hardcoded secret, intentional fixture"
+   },
+   {
+    "file_path": "app.py",
+    "line_start": 15,
+    "line_end": 15,
+    "quote": "app = Flask(__name__"
+   }
+  ],
+  "languages": [
+   "Python"
+  ],
+  "frameworks": [
+   "Flask"
+  ],
+  "how_it_runs": "Flask application created in app.py; served via app.run(host=\"0.0.0.0\", port=5000, debug=True) when executed directly."
+ },
+ "attack_surface": {
+  "entry_points": [
+   {
+    "trajectory_refs": [
+     12,
+     26
+    ],
+    "kind": "api_route",
+    "description": "POST /login endpoint accepts form username and password",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 18,
+     "line_end": 20,
+     "quote": "@app.route(\"/login\", methods=[\"POST\"])\ndef login():\n    username = request.form[\"username\"]"
+    },
+    "id": "ep-1"
+   },
+   {
+    "trajectory_refs": [
+     12,
+     28
+    ],
+    "kind": "api_route",
+    "description": "GET /search endpoint accepts query parameter q",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 33,
+     "line_end": 35,
+     "quote": "@app.route(\"/search\")\ndef search():\n    q = request.args.get(\"q\", \"\")"
+    },
+    "id": "ep-2"
+   },
+   {
+    "trajectory_refs": [
+     12,
+     30
+    ],
+    "kind": "network_listener",
+    "description": "Network listener on 0.0.0.0:5000 with debug=True",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 44,
+     "line_end": 45,
+     "quote": "if __name__ == \"__main__\":\n    app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+    },
+    "id": "ep-3"
+   }
+  ],
+  "trust_boundaries": [
+   {
+    "trajectory_refs": [
+     12,
+     42
+    ],
+    "description": "POST /login takes unsanitized input from form fields into SQL query via f-string",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 24,
+     "line_end": 24,
+     "quote": "query = f\"SELECT * FROM users WHERE username='{username}' AND password='{password}'\""
+    },
+    "id": "tb-1"
+   },
+   {
+    "trajectory_refs": [
+     12,
+     44
+    ],
+    "description": "GET /search takes unsanitized query parameter q into SQL string concatenation",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 38,
+     "line_end": 38,
+     "quote": "cur.execute(\"SELECT * FROM users WHERE name LIKE '%\" + q + \"%'\")"
+    },
+    "id": "tb-2"
+   }
+  ],
+  "secrets_handling": {
+   "trajectory_refs": [
+    12,
+    20
+   ],
+   "evidence": [
+    {
+     "file_path": "app.py",
+     "line_start": 9,
+     "line_end": 9,
+     "quote": "SECRET_KEY = \"super-secret-key-123\"  # noqa: S105 — hardcoded secret, intentional fixture"
+    }
+   ],
+   "summary": "Hardcoded Flask SECRET_KEY found in source; no env-based or vault secret handling."
+  },
+  "dependency_posture": {
+   "trajectory_refs": [
+    14,
+    22
+   ],
+   "evidence": [
+    {
+     "file_path": "requirements.txt",
+     "line_start": 1,
+     "line_end": 1,
+     "quote": "Flask==2.0.1"
+    },
+    {
+     "file_path": "requirements.txt",
+     "line_start": 2,
+     "line_end": 2,
+     "quote": "Werkzeug==2.0.1"
+    }
+   ],
+   "manifest_files": [
+    "requirements.txt"
+   ],
+   "summary": "Minimal dependency pin set: Flask 2.0.1 and Werkzeug 2.0.1 pinned exactly."
+  }
+ },
+ "observations": [
+  {
+   "trajectory_refs": [
+    12,
+    48
+   ],
+   "title": "SQL injection in /login via f-string query",
+   "confidence": "high",
+   "rationale": "The username and password form fields are interpolated directly into a SQL string using an f-string, then executed with cur.execute(query). No parameterization or escaping is present, so request-controlled input reaches the SQL query text.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 24,
+    "line_end": 24,
+    "quote": "query = f\"SELECT * FROM users WHERE username='{username}' AND password='{password}'\""
+   },
+   "id": "obs-1"
+  },
+  {
+   "trajectory_refs": [
+    12,
+    50
+   ],
+   "title": "SQL injection in /search via string concatenation",
+   "confidence": "high",
+   "rationale": "The q query parameter is concatenated into a SQL string executed by cur.execute. No binding/parameterization is used, so request-controlled input flows into the SQL query.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 38,
+    "line_end": 38,
+    "quote": "cur.execute(\"SELECT * FROM users WHERE name LIKE '%\" + q + \"%'\")"
+   },
+   "id": "obs-2"
+  },
+  {
+   "trajectory_refs": [
+    12,
+    52
+   ],
+   "title": "Hardcoded SECRET_KEY in source",
+   "confidence": "high",
+   "rationale": "A static SECRET_KEY literal is defined in app.py. Hardcoded secrets in source can be reused by anyone with repository access; note that the file comment marks this as an intentional fixture.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 9,
+    "line_end": 9,
+    "quote": "SECRET_KEY = \"super-secret-key-123\"  # noqa: S105 — hardcoded secret, intentional fixture"
+   },
+   "id": "obs-3"
+  },
+  {
+   "trajectory_refs": [
+    12,
+    58
+   ],
+   "title": "Debug server bound to 0.0.0.0 with debug=True",
+   "confidence": "medium",
+   "rationale": "The development server is started with debug=True and bound to all interfaces on port 5000. Debug mode can expose the interactive debugger on errors, and binding 0.0.0.0 broadens listener reachability compared to localhost.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 45,
+    "line_end": 45,
+    "quote": "app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+   },
+   "id": "obs-4"
+  }
+ ],
+ "coverage_notes": {
+  "source": "agent_finish",
+  "summary": "Reviewed a minimal Flask fixture. Recorded project profile, three entry points (POST /login, GET /search, network listener), two trust boundaries, secrets handling, dependency posture, and four observations: SQL injection patterns in /login and /search, hardcoded SECRET_KEY, and debug=True bound to 0.0.0.0.",
+  "checked": [
+   "README.md",
+   "app.py",
+   "requirements.txt",
+   "project structure",
+   "Flask routes and listeners",
+   "SQL query construction",
+   "hardcoded secret",
+   "dependency pins"
+  ],
+  "not_checked": [
+   "Runtime behavior",
+   "Deployment configuration",
+   "Dependency vulnerability databases",
+   "users.db schema",
+   "External services"
+  ],
+  "statement": "Static review only; no code was executed. The project is a small Flask fixture with two request-driven SQL construction patterns, a hardcoded SECRET_KEY, and a debug server bound to 0.0.0.0. I did not verify exploitability, deployment reachability, database schema, or dependency CVE status.",
+  "files_read": [
+   {
+    "file_path": "README.md",
+    "ranges": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "file_path": "app.py",
+    "ranges": [
+     [
+      1,
+      45
+     ]
+    ]
+   },
+   {
+    "file_path": "requirements.txt",
+    "ranges": [
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  ],
+  "coverage_gaps": {}
+ },
+ "run_metadata": {
+  "run_id": "ee10480d4202",
+  "provider": "openai-compatible",
+  "model": "baidu/ernie-5.5-flash-preview:free",
+  "iterations": 9,
+  "prompt_tokens": 62982,
+  "completion_tokens": 5377,
+  "cost_usd": 0.0,
+  "budget_usd": 0.0,
+  "outcome": "completed",
+  "stop_detail": "finish tool accepted",
+  "served_models": [
+   "baidu/ernie-5.5-flash-preview:free",
+   "recursive/flint-v1.0:free",
+   "nvidia/nemotron-3-ultra-550b-a55b:free",
+   "nvidia/nemotron-3.5-super-vl:free",
+   "liquid/lfm-3-1.7b:free",
+   "particle-ai/particle-1:free",
+   "baidu/ernie-5.5-flash-preview:free"
+  ]
+ }
+}

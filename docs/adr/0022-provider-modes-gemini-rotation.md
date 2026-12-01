@@ -67,3 +67,15 @@ intent: **rotate providers, not LLMs within OpenRouter** — paid models enter a
   rotation ends in `provider_failure` as before.
 - ADR-0021's chain keeps its role: per-model congestion and per-minute bursts inside
   OpenRouter; provider rotation covers what the chain cannot (account-wide quota).
+
+## Implementation status (2026-12-01)
+
+Native Gemini is now wired into the orchestrator. `make test-gemini` selects the four
+fixture integration tests via `--llm=gemini`, using CLI configuration resolution and
+the same completion/grounding checks as other live modes. Offline SDK contracts are
+part of `make test`. Live verification needs `GEMINI_API_KEY`. Provider rotation is
+still pending and fails explicitly; the rotation consequences above describe the
+accepted design, not current behavior.
+
+ADR-0024 updates the approved default to `gemini-3.8-flash` and supplies conservative
+accounting rates for that default. The live suite ceiling is now $1 total.

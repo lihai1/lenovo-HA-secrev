@@ -1,54 +1,200 @@
 [
-  {"tool_calls": [{"name": "list_dir", "arguments": {"path": ".", "depth": 2}}], "usage": {"prompt_tokens": 800, "completion_tokens": 50}},
-  {"tool_calls": [{"name": "read_file", "arguments": {"path": "server.js"}}], "usage": {"prompt_tokens": 1300, "completion_tokens": 40}},
-  {"tool_calls": [{"name": "read_file", "arguments": {"path": ".env"}}], "usage": {"prompt_tokens": 2400, "completion_tokens": 30}},
-  {"tool_calls": [
-    {"name": "record_project_profile", "arguments": {
-      "languages": ["javascript"],
-      "frameworks": ["express"],
-      "how_it_runs": "Node process started with `npm start` (node server.js), listening on port 3000",
-      "evidence": [{"file_path": "server.js", "line_start": 27, "line_end": 27, "quote": "app.listen(3000, () => console.log(\"listening on 3000\"));"}]
-    }},
-    {"name": "record_secrets_handling", "arguments": {
-      "summary": "Credentials are committed: a .env file with DB password and API key is in the repo, and a DB password literal sits in server.js.",
-      "evidence": [
-        {"file_path": ".env", "line_start": 1, "line_end": 2, "quote": "DB_PASSWORD=admin123"},
-        {"file_path": "server.js", "line_start": 13, "line_end": 13, "quote": "const DB_PASSWORD = \"admin123\";"}
-      ]
-    }}
-  ], "usage": {"prompt_tokens": 2600, "completion_tokens": 160}},
-  {"tool_calls": [
-    {"name": "record_entry_point", "arguments": {
-      "kind": "api_route",
-      "description": "GET /ping takes a host query parameter and passes it to a shell command",
-      "evidence": {"file_path": "server.js", "line_start": 15, "line_end": 17, "quote": "exec(`ping -c 1 ${host}`, (err, stdout) => {"}
-    }},
-    {"name": "record_entry_point", "arguments": {
-      "kind": "api_route",
-      "description": "GET /eval evaluates an arbitrary expression from the query string",
-      "evidence": {"file_path": "server.js", "line_start": 22, "line_end": 23, "quote": "const result = eval(req.query.expr);"}
-    }},
-    {"name": "record_observation", "arguments": {
-      "title": "Command injection in GET /ping",
-      "confidence": "high",
-      "rationale": "The host query parameter is interpolated into a shell command executed with child_process.exec; no allowlist or escaping.",
-      "evidence": {"file_path": "server.js", "line_start": 16, "line_end": 17, "quote": "exec(`ping -c 1 ${host}`, (err, stdout) => {"}
-    }}
-  ], "usage": {"prompt_tokens": 3000, "completion_tokens": 200}},
-  {"tool_calls": [
-    {"name": "record_observation", "arguments": {
-      "title": "Arbitrary code execution via eval in GET /eval",
-      "confidence": "high",
-      "rationale": "req.query.expr is passed straight to eval; any caller can execute arbitrary JavaScript in the server process.",
-      "evidence": {"file_path": "server.js", "line_start": 22, "line_end": 23, "quote": "const result = eval(req.query.expr);"}
-    }}
-  ], "usage": {"prompt_tokens": 3600, "completion_tokens": 110}},
-  {"tool_calls": [
-    {"name": "finish", "arguments": {
-      "summary": "Express API with two unsafe routes (shell exec and eval) and committed credentials.",
-      "checked": ["server.js (all 27 lines)", ".env", "package.json"],
-      "not_checked": ["node_modules (not present in fixture)"],
-      "statement": "Two high-confidence observations; both grounded in lines read via read_file."
-    }}
-  ], "usage": {"prompt_tokens": 4000, "completion_tokens": 80}}
+  {
+    "tool_calls": [
+      {
+        "name": "list_dir",
+        "arguments": {
+          "path": ".",
+          "depth": 2
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 800,
+      "completion_tokens": 50
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": "package.json"
+        }
+      }
+    ]
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": "server.js"
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 1300,
+      "completion_tokens": 40
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "read_file",
+        "arguments": {
+          "path": ".env"
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 2400,
+      "completion_tokens": 30
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "record_project_profile",
+        "arguments": {
+          "languages": [
+            "javascript"
+          ],
+          "frameworks": [
+            "express"
+          ],
+          "how_it_runs": "Node process started with `npm start` (node server.js), listening on port 3000",
+          "evidence": [
+            {
+              "file_path": "server.js",
+              "line_start": 27,
+              "line_end": 27,
+              "quote": "app.listen(3000, () => console.log(\"listening on 3000\"));"
+            }
+          ]
+        }
+      },
+      {
+        "name": "record_secrets_handling",
+        "arguments": {
+          "summary": "Credentials are committed: a .env file with DB password and API key is in the repo, and a DB password literal sits in server.js.",
+          "evidence": [
+            {
+              "file_path": ".env",
+              "line_start": 1,
+              "line_end": 2,
+              "quote": "DB_PASSWORD=admin123"
+            },
+            {
+              "file_path": "server.js",
+              "line_start": 13,
+              "line_end": 13,
+              "quote": "const DB_PASSWORD = \"admin123\";"
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 2600,
+      "completion_tokens": 160
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "record_entry_point",
+        "arguments": {
+          "kind": "api_route",
+          "description": "GET /ping takes a host query parameter and passes it to a shell command",
+          "evidence": {
+            "file_path": "server.js",
+            "line_start": 15,
+            "line_end": 17,
+            "quote": "exec(`ping -c 1 ${host}`, (err, stdout) => {"
+          }
+        }
+      },
+      {
+        "name": "record_entry_point",
+        "arguments": {
+          "kind": "api_route",
+          "description": "GET /eval evaluates an arbitrary expression from the query string",
+          "evidence": {
+            "file_path": "server.js",
+            "line_start": 22,
+            "line_end": 23,
+            "quote": "const result = eval(req.query.expr);"
+          }
+        }
+      },
+      {
+        "name": "record_observation",
+        "arguments": {
+          "title": "Command injection in GET /ping",
+          "confidence": "high",
+          "rationale": "The host query parameter is interpolated into a shell command executed with child_process.exec; no allowlist or escaping.",
+          "evidence": {
+            "file_path": "server.js",
+            "line_start": 16,
+            "line_end": 17,
+            "quote": "exec(`ping -c 1 ${host}`, (err, stdout) => {"
+          }
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 3000,
+      "completion_tokens": 200
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "record_observation",
+        "arguments": {
+          "title": "Arbitrary code execution via eval in GET /eval",
+          "confidence": "high",
+          "rationale": "req.query.expr is passed straight to eval; any caller can execute arbitrary JavaScript in the server process.",
+          "evidence": {
+            "file_path": "server.js",
+            "line_start": 22,
+            "line_end": 23,
+            "quote": "const result = eval(req.query.expr);"
+          }
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 3600,
+      "completion_tokens": 110
+    }
+  },
+  {
+    "tool_calls": [
+      {
+        "name": "finish",
+        "arguments": {
+          "summary": "Express API with two unsafe routes (shell exec and eval) and committed credentials.",
+          "checked": [
+            "server.js (all 27 lines)",
+            ".env",
+            "package.json"
+          ],
+          "not_checked": [
+            "node_modules (not present in fixture)"
+          ],
+          "statement": "Two high-confidence observations; both grounded in lines read via read_file.",
+          "coverage_gaps": {
+            "trust_boundaries": "Not assessed in this scripted review; no completeness claim for this category.",
+            "dependency_posture": "Not assessed in this scripted review; no completeness claim for this category."
+          }
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 4000,
+      "completion_tokens": 80
+    }
+  }
 ]

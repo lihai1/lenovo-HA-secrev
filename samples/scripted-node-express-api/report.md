@@ -1,6 +1,6 @@
 # Security review report
 
-*Run `83d82f0b9e8a` — provider `fake`, model `fake-scripted`, 7 iterations, cost $0.0000 of $10.00 budget, outcome: **completed** (finish tool accepted)*
+*Run `70cca0c7d8a7` — provider `fake`, model `fake-scripted`, 8 iterations, cost $0.0000 of $10.00 budget, outcome: **completed** (finish tool accepted)*
 
 ## Project profile
 
@@ -29,7 +29,7 @@ The host query parameter is interpolated into a shell command executed with chil
 
 - Evidence: `server.js:16-17`
 - Quote: `exec(`ping -c 1 ${host}`, (err, stdout) => {`
-- Trajectory refs: seq [8, 26]
+- Trajectory refs: seq [12, 30]
 
 ### obs-2: Arbitrary code execution via eval in GET /eval (confidence: high)
 
@@ -37,7 +37,7 @@ req.query.expr is passed straight to eval; any caller can execute arbitrary Java
 
 - Evidence: `server.js:22-23`
 - Quote: `const result = eval(req.query.expr);`
-- Trajectory refs: seq [8, 30]
+- Trajectory refs: seq [12, 34]
 
 ## Coverage
 
@@ -55,6 +55,11 @@ Express API with two unsafe routes (shell exec and eval) and committed credentia
 
 Two high-confidence observations; both grounded in lines read via read_file.
 
+**Unknown or not applicable:**
+- trust_boundaries: Not assessed in this scripted review; no completeness claim for this category.
+- dependency_posture: Not assessed in this scripted review; no completeness claim for this category.
+
 **Files read (from the groundedness ledger):**
 - `.env` lines 1-2
+- `package.json` lines 1-10
 - `server.js` lines 1-27

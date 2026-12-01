@@ -10,6 +10,7 @@ from ..workspace import PathRejected
 from .registry import ToolContext, ToolOutput, ToolSpec
 
 TOOL_TEXT_PREVIEW_CAP = 4000
+SOURCE_TEXT_CAP = 6500  # leaves room for fencing, truncation notice and status
 
 
 def _fence(path: str, header: str, body: str) -> str:
@@ -51,18 +52,34 @@ def read_file(args, ctx: ToolContext) -> ToolOutput:
             model_text=f"ERROR: no lines returned for {args.path} {args.start_line}-{args.end_line or '?'} "
             f"(file has {res.file_lines_total} lines).",
         )
-    body = "\n".join(f"{ln:>5} | {txt}" for ln, txt in res.entries)
-    first, last = res.entries[0][0], res.entries[-1][0]
+    delivered = []
+    size = 0
+    for ln, txt in res.entries:
+        size += len(f"{ln:>5} | {txt}\n")
+        if size > SOURCE_TEXT_CAP:
+            break
+        delivered.append((ln, txt))
+    if not delivered:
+        return ToolOutput(
+            ok=False,
+            error_kind="line_too_long",
+            model_text=(
+                "ERROR: first requested line exceeds the delivery limit; no source content was delivered. "
+                "Try a later start_line."
+            ),
+        )
+    body = "\n".join(f"{ln:>5} | {txt}" for ln, txt in delivered)
+    first, last = delivered[0][0], delivered[-1][0]
     header = f'lines="{first}-{last}'
     if res.file_lines_total is not None:
         header += f" of {res.file_lines_total}"
     header += '"'
     notes = []
-    if res.truncated:
+    if res.truncated or len(delivered) < len(res.entries):
         notes.append(f"[truncated: next read_file from line {last + 1}]")
     if res.nlink_gt_1:
         notes.append("[note: file has multiple hard links]")
-    ctx.ledger.add_read(args.path, first, res.entries, ctx.seq)
+    ctx.ledger.add_read(args.path, first, delivered, ctx.seq)
     text = _fence(args.path, header, body) + ("\n" + "\n".join(notes) if notes else "")
     return ToolOutput(
         ok=True,
@@ -79,12 +96,21 @@ def search(args, ctx: ToolContext) -> ToolOutput:
         return ToolOutput(ok=False, error_kind="bad_pattern", model_text=f"ERROR: {e}")
     if not matches:
         return ToolOutput(ok=True, model_text="no matches (check the pattern; remember it is a Python regex)")
-    lines = [f"{m.file_path}:{m.line_number}: {m.text}" for m in matches]
+    lines = []
+    delivered = []
+    size = 0
     for m in matches:
+        line = _fence(m.file_path, f'lines="{m.line_number}-{m.line_number}"', f"{m.line_number}: {m.text}")
+        size += len(line) + 1
+        if size > SOURCE_TEXT_CAP:
+            break
+        lines.append(line)
+        delivered.append(m)
+    for m in delivered:
         ctx.ledger.add_read(m.file_path, m.line_number, [(m.line_number, m.text)], ctx.seq)
     note = (
         "\n[search truncated: result cap reached — refine the pattern or raise max_results]"
-        if len(matches) >= args.max_results
+        if len(matches) >= args.max_results or len(delivered) < len(matches)
         else ""
     )
     text = "\n".join(lines) + note

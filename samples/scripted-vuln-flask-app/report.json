@@ -2,8 +2,8 @@
  "schema_version": "2.0",
  "project_profile": {
   "trajectory_refs": [
-   8,
-   16
+   12,
+   20
   ],
   "evidence": [
    {
@@ -25,8 +25,8 @@
   "entry_points": [
    {
     "trajectory_refs": [
-     8,
-     22
+     12,
+     26
     ],
     "kind": "api_route",
     "description": "POST /login accepts username/password form fields and interpolates them into a SQL query",
@@ -40,8 +40,8 @@
    },
    {
     "trajectory_refs": [
-     8,
-     24
+     12,
+     28
     ],
     "kind": "api_route",
     "description": "GET /search takes a q query parameter and interpolates it into SQL",
@@ -57,8 +57,8 @@
   "trust_boundaries": [
    {
     "trajectory_refs": [
-     8,
-     26
+     12,
+     30
     ],
     "description": "Untrusted HTTP form/query input crosses into SQL string construction without parameterization",
     "evidence": {
@@ -72,8 +72,8 @@
   ],
   "secrets_handling": {
    "trajectory_refs": [
-    8,
-    30
+    12,
+    34
    ],
    "evidence": [
     {
@@ -83,12 +83,12 @@
      "quote": "SECRET_KEY = \"super-secret-key-123\""
     }
    ],
-   "summary": "A Flask SECRET_KEY is hardcoded in source; no environment or vault usage found in the files read."
+   "summary": "A module-level SECRET_KEY literal exists; no assignment to Flask configuration appears in app.py. Runtime secret configuration is unknown."
   },
   "dependency_posture": {
    "trajectory_refs": [
-    12,
-    18
+    16,
+    22
    ],
    "evidence": [
     {
@@ -107,8 +107,8 @@
  "observations": [
   {
    "trajectory_refs": [
-    8,
-    32
+    12,
+    36
    ],
    "title": "SQL injection in /login via f-string query",
    "confidence": "high",
@@ -123,12 +123,12 @@
   },
   {
    "trajectory_refs": [
-    8,
-    36
+    12,
+    40
    ],
    "title": "Hardcoded SECRET_KEY in source",
    "confidence": "high",
-   "rationale": "The Flask secret key is a literal string committed in app.py rather than loaded from the environment.",
+   "rationale": "A module-level SECRET_KEY string is present. The file does not connect it to Flask configuration, so session-signing impact is not established.",
    "evidence": {
     "file_path": "app.py",
     "line_start": 9,
@@ -152,6 +152,15 @@
   "statement": "Two high-confidence observations recorded; both trace to lines read via read_file.",
   "files_read": [
    {
+    "file_path": "README.md",
+    "ranges": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
     "file_path": "app.py",
     "ranges": [
      [
@@ -169,18 +178,20 @@
      ]
     ]
    }
-  ]
+  ],
+  "coverage_gaps": {}
  },
  "run_metadata": {
-  "run_id": "9b839bf79376",
+  "run_id": "a6947d639307",
   "provider": "fake",
   "model": "fake-scripted",
-  "iterations": 8,
+  "iterations": 9,
   "prompt_tokens": 23300,
   "completion_tokens": 940,
   "cost_usd": 0.0,
   "budget_usd": 10.0,
   "outcome": "completed",
-  "stop_detail": "finish tool accepted"
+  "stop_detail": "finish tool accepted",
+  "served_models": []
  }
 }

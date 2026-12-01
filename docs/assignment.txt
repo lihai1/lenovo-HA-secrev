@@ -1,0 +1,172 @@
+Home Assignment
+Thanks for taking the time on this. The goal is to see how you think and build, not to test
+whether you already know an AI framework. Most of what we care about is craft you already
+have.
+Context on the role: we are building AI agents across the secure development lifecycle.
+Writing code, reviewing it, testing for vulnerabilities, and automating security review
+processes. This assignment has you build one slice of that end to end, then show us how your
+design extends to the rest.
+If anything below is unclear or feels contradictory, use your judgment, make a call, and
+explain it in your README. That is part of what we're looking at.
+Read the time and scope sections before you start. This assignment is deliberately larger
+than 8 hours if you try to do everything perfectly. It is not meant to be finished to polish. We
+would rather see a sharp harness with honestly documented gaps than a bloated everythingdone submission, and we grade for exactly that. Cut scope in the order we tell you to.
+The problem
+Build a tool that mounts a codebase as read-only and produces a security review report
+about it, using an LLM agent loop.
+$ <your-tool> --workspace /path/to/some/repo --out ./report.md --budget 2.00
+The report has two parts. The first is the one we grade hardest; the second tests your
+honesty.
+• Attack surface map (required). What the project is (languages, frameworks, how it
+runs), then its attack surface: entry points (network listeners, API routes, CLI
+arguments, file parsers), trust boundaries, how secrets and configuration are handled,
+and the dependency posture. This is structured inventory with a security lens. A weak
+model can produce it, and that is the point.
+• Observations (up to five). Security-relevant things the agent noticed: a missing input
+validation, a risky pattern, credentials in the repo, a notable absence. Each
+observation must carry the file path and line range the agent read, plus a confidence
+level. Two well-grounded observations is a complete submission. Zero is acceptable if
+you say, "nothing notable stood out, here is what I checked and why."
+We do not score the number of observations or their severity. We score whether every claim
+traces to code the agent read. A confident finding you cannot point to in a file is worse than
+no finding at all. If the repo is boring, tell us it is boring.
+The Markdown output must be a rendering of an underlying structured representation (JSON
+validated against a schema you define). The structure is the source of truth. The Markdown is
+just a view. The report's prose does not need to be polished; its groundedness does.
+How the agent should work
+The tool should use an LLM in a loop with tool calls. Not a single prompt that does everything
+in one shot.
+At minimum, the LLM should be able to list the contents of a directory in the workspace, read
+a file or a slice of one, and record a structured observation about what it found. The loop
+decides what to look at next based on what the agent has already seen, and decides when it
+has seen enough. Add more tools if they earn their place.
+Picking a provider
+You can use any LLM provider. Pick one and say why in your README.
+You do not need to spend money on this assignment. Two free paths we explicitly
+support:
+• OpenRouter free tier. OpenRouter exposes some models at $0 per token (look for
+variants tagged :free). Several of them support tool calls, which is what you need.
+They are rate limited, so plan your retry and backoff around that.
+• A self-hosted model. Ollama is the easiest path. One install on Mac, Linux, or
+Windows, and it pulls models on demand. Pick a model that supports tool calls. Recent
+Llama, Qwen, and Mistral instruct variants do, though quality varies, so try a few. LM
+Studio and llama.cpp work too.
+If you go free or self-hosted, expect more failures. Malformed tool calls, schema violations,
+occasional nonsense. That is not a flaw in the assignment. It is exactly why the fault tolerance
+and structured I/O requirements exist, and you will get to see them earn their keep.
+If you prefer a paid provider (Anthropic, OpenAI, Azure, and so on), that is fine too. Most offer
+free signup credits that cover this assignment several times over.
+Hard requirements
+These are non-negotiable. How you satisfy each one is up to you. Two of them are marked
+scope-flexible: implement one concrete case and describe the rest in your README.
+1. The workspace is read-only
+The agent must not be able to write to, modify, or escape the mounted workspace. Validate every
+path a tool call takes. Do not trust the LLM. Assume it will try to read /etc/passwd, request ../../../,
+pass an absolute path, or follow a symlink out, and design for that. This is a security tool. It should
+not itself be the vulnerability. We test this directly, so make it real.
+2. It is an agent loop, not a single prompt
+The LLM uses tool calls and iterates. The loop has a coherent notion of what the agent knows so
+far, decides what to do next, and knows when to stop.
+3. Centralized orchestration
+One place runs the loop, dispatches tool calls, validates LLM output, and persists state. Adding a
+new tool or swapping the LLM provider should not require rewriting the loop. This matters more
+than usual here: the extension memo tests it, and when we re-run your tool we may swap in our
+own provider through your abstraction.
+4. Observability
+A run produces a trajectory: a record that lets a teammate reconstruct what the agent did and
+why. For every LLM call and tool call we want inputs, outputs, retries, and the outcome, and we
+should be able to pick any observation in the report and trace it to the calls that support it. Token
+counts, latency, and cost per call are required for paid providers and best-effort (zero is fine) for
+local ones.
+5. Fault tolerance on the model side [scope-flexible]
+LLM providers fail. Implement two failure modes end to end: retry with backoff on 429 / 5xx,
+and a runaway-loop guard (a hard cap on iterations so the model cannot go forever). Describe, in
+the README, how you handle or handle the rest: malformed tool-call arguments and schemainvalid output. If your structured I/O work (requirement 7) already covers schema-invalid output,
+say so; that counts. The run should degrade gracefully. Partial output with a clear failure record
+beats a stack trace.
+6. Cost is a hard stop, not a warning
+The tool accepts a per-run dollar budget. When the budget is exhausted, the run stops cleanly
+with whatever partial output it has. It does not log a warning and keep going. For a free or local
+model, still implement the mechanism; set cost per call to zero. The mechanism matters, not the
+amount.
+7. Structured I/O at the LLM boundary [scope-flexible]
+Implement schema-validate-and-retry for the two boundaries that matter: the final
+report/observation object, and tool-call arguments. On failure, retry with the validator error fed
+back to the model. Describe how you would extend the same treatment to any other LLM
+boundary you have. Do not trust the model to give you well-formed inputs.
+The extension memo
+The build covers one stage of the lifecycle. The role covers more. We want evidence that your
+architecture is a platform, not a one-off script. Keep this to one page. Pick two of the following
+stages:
+• Secure code generation. An agent writes or modifies code, then reviews its own output
+for security issues before proposing it.
+• Pull request review in CI. The agent reviews a diff rather than a whole repository, within
+a CI time budget.
+• Scanner triage. The agent takes raw SAST or SCA output and produces a deduplicated,
+prioritized, evidence-checked list.
+• Security review preparation. The agent assembles the evidence package for a human
+review: data flows, auth map, open questions.
+For each pick, state concretely: what stays fixed (loop, orchestration, budget, trajectory), what
+changes (tools, schemas, prompts, stopping conditions), and where a human must stay in the
+loop and why. One tool signature or schema sketch is worth a paragraph of vision. If a stage
+would force a rewrite of your architecture, say so and say what you would change. Honest limits
+beat claimed universality.
+What to submit
+A single archive (zip or tarball) or a Git repo containing:
+1. Source code that runs locally with one command. You choose the packaging (Docker,
+make run, uv run, a shell script). State your assumptions about the host environment,
+including where to put an API key if you use one and which environment variable your tool
+expects.
+2. A README covering how to run it, the major choices you made and why, the trade-offs
+you knowingly accepted within the time budget, and what you would do with another
+week. List explicitly what you left unfinished. A clearly marked gap is a plus, not a
+minus.
+3. One sample run against the repository we pin below. Include:
+◦ the generated report.md,
+◦ the underlying structured JSON,
+◦ the full trajectory log,
+◦ one line on roughly what it cost.
+4. The extension memo (one page, Markdown or PDF).
+5. A short reflection (half a page max) on what you learned about building agent systems
+that you didn't know before starting. Name something that surprised you, something you
+got wrong on the first attempt, or a decision you would revisit. Generic reflections are not
+useful to us.
+Constraints
+Time
+Target 8 hours of focused work. This is a real cap, not a suggestion, and the scope above will not
+all fit inside it. That is intentional. When you hit 8 hours, stop, and write up what you would do
+next. A sharp honest 8-hour submission with clear gaps scores better than a stretched 20-
+hour one, and our rubric enforces that. We will not reward over-investment.
+If you are running short, cut in this order: report content depth first (two grounded observations is
+enough), then the described-not-built portions of requirements 5 and 7, then memo depth. Do not
+cut the harness. A working loop with real read-only enforcement and a clean trajectory, producing
+a thin but honest report, is a strong submission.
+Cost
+You should not need to spend any money. Use a free tier or self-hosted model. If you use a paid
+provider, $5 is the ceiling, not a target. Whatever you pick, your tool's own per-run budget cap
+must let us run it without surprise. See requirement 6.
+Scope guardrails
+• Static review only. Do not execute the target codebase, install its dependencies, or
+probe any running system. The agent reads code. It does not run it.
+• No exploitation. Identify and explain. Do not write proof-of-concept exploits or payloads.
+• Observations capped at five. Precision over recall. Shallow and honest beats deep and
+fabricated.
+• No fine tuning, no embeddings, no RAG. Just an agent loop with tool calls. Keep it
+simple.
+• Do not fabricate. Every claim must trace to file content the agent read via tool calls. If the
+agent didn't read it, the report shouldn't claim it.
+Practical notes
+• The mounted workspace can be any directory we point the tool at. Assume nothing
+beyond "it is a code repository of some kind". It may be in a stack you did not optimize for.
+Degrade gracefully.
+• Languages and libraries are your choice. Use what you are most productive in.
+• Tests are welcome, not required. If you write them, make each earn its place. One test
+that pins a real contract beats ten that re-describe the happy path.
+• AI assistants (Copilot, Cursor, Claude Code) are fine. We assume you use them at work.
+We evaluate the result and your understanding of it, not whether you typed every
+character. Be ready to discuss any part of your submission in a follow-up.
+Submitting
+Send the archive or a link to a private repo, with a one-line note: rough hours spent, which
+provider or model you used and the rough cost ($0 for free or local is a perfectly good answer),
+and anything you want us to know before we open it.
+Good luck!

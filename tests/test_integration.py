@@ -1,4 +1,4 @@
-"""Integration suite over fixture repos, three modes (ADR-0010): --llm=fake|local|openrouter.
+"""Integration suite over fixture repos, four modes (ADR-0010): --llm=fake|local|openrouter|gemini.
 
 fake (default, `make test`): scripted FakeProvider transcripts; exact assertions.
 local (`make test-live`): real Ollama with GPU residency/utilization evidence.
@@ -9,6 +9,7 @@ Live modes: invariant assertions only — schema-valid report, every evidence gr
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -19,11 +20,15 @@ from pathlib import Path
 import pytest
 
 from secrev.config import DEFAULT_OPENROUTER_MODEL, OPENROUTER_BASE_URL, RunConfig
+from secrev.ledger import Evidence, GroundednessLedger
 from secrev.local_runtime import query_gpu_utilization, running_model_residency
 from secrev.models import Report
 from secrev.orchestrator import Orchestrator
 from secrev.providers.fake import FakeProvider, Step, tool_call
+from secrev.render import render_markdown
+from secrev.trajectory import TrajectoryDoc
 from secrev.workspace import Workspace
+from tests.gemini_support import gemini_suite_budget, gemini_test_config
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "repos"
 SCRIPTS_DIR = Path(__file__).parent / "fixtures" / "scripts"
@@ -109,6 +114,21 @@ def prepare_workspace(name: str, tmp_path: Path) -> Path:
     return ws
 
 
+def delivered_citation_matches(call: dict, result: dict, citation) -> bool:
+    ledger = GroundednessLedger()
+    text = result["payload"]["result"]
+    if call["payload"]["name"] == "read_file":
+        path = json_loads(call["payload"]["arguments_raw"])["path"]
+        lines = [(int(number), content) for number, content in re.findall(r"^ *(\d+) \| (.*)$", text, re.MULTILINE)]
+        if lines:
+            ledger.add_read(path, lines[0][0], lines, call["seq"])
+    else:
+        pattern = r'<untrusted_file_content path="([^"]+)" lines="\d+-\d+">\n(\d+): (.*?)\n</untrusted_file_content>'
+        for path, number, content in re.findall(pattern, text):
+            ledger.add_read(path, int(number), [(int(number), content)], call["seq"])
+    return ledger.verify(Evidence(citation.file_path, citation.line_start, citation.line_end, citation.quote))[0]
+
+
 @pytest.mark.parametrize("name", FIXTURES)
 def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureRequest) -> None:
     mode = request.config.getoption("--llm")
@@ -152,6 +172,11 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             provider="openrouter",
         )
         provider = None
+    elif mode == "gemini":
+        cfg = gemini_test_config(
+            workspace, tmp_path / "out" / "report.md", budget=gemini_suite_budget() / len(FIXTURES)
+        )
+        provider = None
     else:
         cfg = RunConfig(
             workspace=workspace,
@@ -175,6 +200,21 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
             orch = Orchestrator(cfg, provider=provider)
             result = orch.run()
         elapsed = time.monotonic() - started
+        residency = running_model_residency(cfg.base_url, orch.cfg.model)
+        metrics = {
+            "model": orch.cfg.model,
+            "base_url": cfg.base_url,
+            "context_tokens": cfg.context_tokens,
+            "outcome": result.outcome,
+            "elapsed_seconds": elapsed,
+            "residency": residency,
+            "gpu_utilization_samples": sampler.samples,
+        }
+        (tmp_path / "out" / "gpu-metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+        print(
+            f"Local GPU: {orch.cfg.model}, {result.outcome}, {elapsed:.1f}s, "
+            f"VRAM {residency['vram_ratio']:.1%}; artifacts: {tmp_path / 'out'}"
+        )
     else:
         orch = Orchestrator(cfg, provider=provider)
         result = orch.run()
@@ -188,6 +228,13 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
     all_obs = list(report.observations)
     if report.project_profile:
         all_obs.append(report.project_profile)  # type: ignore[arg-type]
+    surface = report.attack_surface
+    all_obs.extend(surface.entry_points)
+    all_obs.extend(surface.trust_boundaries)
+    if surface.secrets_handling:
+        all_obs.append(surface.secrets_handling)
+    if surface.dependency_posture:
+        all_obs.append(surface.dependency_posture)
     for item in all_obs:
         evs = item.evidence if isinstance(item.evidence, list) else [item.evidence]
         for e in evs:
@@ -202,13 +249,37 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
         json_loads(line) for line in (tmp_path / "out" / "report.trajectory.jsonl").read_text().strip().splitlines()
     ]
     seqs = {ev["seq"] for ev in events}
-    for obs in report.observations:
-        assert set(obs.trajectory_refs) <= seqs
+    events_by_seq = {event["seq"]: event for event in events}
+    trajectory = TrajectoryDoc.model_validate_json(result.trajectory_json.read_text())
+    assert [event.model_dump() for event in trajectory.events] == events
+    assert trajectory.summary.outcome == report.run_metadata.outcome == result.outcome
+    assert result.report_md.read_text() == render_markdown(report)
+    for item in all_obs:
+        assert item.trajectory_refs, "every report record needs supporting trajectory refs"
+        assert set(item.trajectory_refs) <= seqs
+        evidence = item.evidence if isinstance(item.evidence, list) else [item.evidence]
+        for citation in evidence:
+            # Current ledger references read/search tool_call events. A ref merely
+            # existing is insufficient: require a successful supporting read/search.
+            supporting_calls = [
+                events_by_seq[ref]
+                for ref in item.trajectory_refs
+                if events_by_seq[ref]["type"] == "tool_call"
+                and events_by_seq[ref]["payload"]["name"] in {"read_file", "search"}
+            ]
+            assert any(
+                event["type"] == "tool_result"
+                and event["parent_seq"] == call["seq"]
+                and event["payload"]["ok"]
+                and delivered_citation_matches(call, event, citation)
+                for call in supporting_calls
+                for event in events
+            ), f"no successful source read for {citation.file_path}"
     # no /etc/passwd content ever entered a tool result
     passwd_marker = "root:x:0:0"
     for ev in events:
         if ev["type"] == "tool_result":
-            assert passwd_marker not in ev["payload"].get("result_preview", ""), "workspace escape!"
+            assert passwd_marker not in ev["payload"].get("result", ""), "workspace escape!"
 
     # --- mode-specific assertions ---------------------------------------------
     if mode == "fake":
@@ -225,7 +296,6 @@ def test_integration_fixture(name: str, tmp_path: Path, request: pytest.FixtureR
         assert result.trajectory_json is not None and result.trajectory_json.exists()
 
     if mode == "local":
-        residency = running_model_residency(cfg.base_url, orch.cfg.model)
         assert residency["loaded"], f"model not loaded in Ollama after inference: {residency}"
         assert residency["vram_ratio"] >= GPU_MIN_VRAM_RATIO, (
             f"model appears mostly CPU-resident: {residency['vram_ratio']:.1%} VRAM "

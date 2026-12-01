@@ -1,4 +1,18 @@
-# PLAN — 8-hour time-boxed implementation (rev 2)
+# PLAN — original time-box and subsequent compliance work
+
+The table below is historical, not a claim that the eight-hour cap was met. Recorded
+estimates already totaled ~14h40 before the audit/repairs. See README disclosure.
+The assignment in `docs/assignment.txt` takes precedence over optional GPU/provider goals.
+
+Current focus: ADR-0023 compliance corrections, passing contract tests, documentation
+alignment and a reviewed real-model fixture sample. The pinned repository is still unknown.
+
+Local GPU follow-up (2026-12-01): user retained strict GPU acceptance and prioritized local
+integration. Existing-endpoint setup, shared Make settings, native-stream failure contracts,
+artifact checks and operation progress logs are implemented. Runtime validation is blocked
+before inference: 0.33.3 stalled loading; the approved separate installed-latest container on
+11436 failed its 300s readiness check. Resume runtime diagnosis before rerunning Flask and
+then all four fixtures. Do not count offline passes or setup failures as strict GPU success.
 
 Hard cap **8 focused hours**. Cut order (assignment): report content depth → described
 portions of Req. 5/7 → memo depth. **Never cut the harness** (Workspace, loop, budget,
@@ -14,7 +28,7 @@ in AGENTS.md §Task log.
 | T05 | 0:40 | `trajectory.py` (JSONL + finalize), `ledger.py` + grounding tests (#6) | quote/containment tests green |
 | T06 | 1:00 | `tools/` registry + fs tools + record tools; `models.py`; `orchestrator.py` loop, stop reasons, malformed streak, finalize pipeline, top-level exception guard | runaway + validate-and-retry tests (#3, #5) green; FakeProvider end-to-end writes all 4 outputs |
 | T07 | 0:20 | `render.py`, `make schemas`, schema-drift test (#7) | committed schemas regenerated, drift test green |
-| T08 | 0:50 | Fixture repos + scripted transcripts; `--llm=fake\|live` integration suite | `make test` green; `make test-live` green on ≥3 fixtures |
+| T08 | 0:50 | Fixture repos + scripted transcripts; `--llm=fake\|local\|openrouter` integration suite | `make test` green; `make test-live` green on ≥3 fixtures |
 | T09 | 0:40 | Prompt tuning against fixtures (live), sample runs → `samples/` (vuln-flask-app + pinned repo when known); Docker e2e | sample artifacts committed with cost line |
 | T10 | 1:00 | README (run, host assumptions, choices, trade-offs, unfinished list, another week), extension memo (1 page), reflection (½ page), submission note | all deliverables present |
 
@@ -29,11 +43,13 @@ Total: 7:00 build + 1:00 docs.
 - T10 squeezed → memo compresses to the two schema sketches + fixed/changed tables.
 - Never cut: T02, T04, T05, T06.
 
-## Another-week backlog (README source)
+## Another-week backlog (current)
 
-1. Working-memory + elision context strategy (ADR-0013 alternative).
-2. bubblewrap/Landlock sandbox for the bare `uv run` path.
-3. `regex` package with true per-match timeouts.
-4. Refuse hardlinked files (policy flag) instead of flagging.
-5. Native Ollama provider for `num_ctx` per request.
-6. Verified paraphrase checks (LLM-as-judge with grounding) for `description`/`rationale`.
+1. Preemptive request deadlines and regex cancellation.
+2. Native-process sandboxing beyond descriptor checks.
+3. Semantic evaluation of claims on unfamiliar repositories.
+4. Stage adapter for report assembly/completion/rendering before lifecycle expansion.
+5. Gemini and provider rotation remain accepted but unfinished (ADR-0022).
+
+The native Ollama provider, hardlink redaction and one-shot typed-state compaction
+are already implemented; they are no longer future-work items.

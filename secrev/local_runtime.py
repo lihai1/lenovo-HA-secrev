@@ -7,6 +7,7 @@ model, and enough free VRAM that Ollama is unlikely to fall back to CPU offload.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ from typing import Any
 import httpx
 
 MIB = 1024 * 1024
+logger = logging.getLogger(__name__)
 DEFAULT_RUNTIME_OVERHEAD_MIB = 768
 DEFAULT_SAFETY_RESERVE_MIB = 512
 FASTEST_FIRST_CANDIDATES = (
@@ -243,7 +245,14 @@ def plan_local_runtime(
     safety_reserve_mib: int = DEFAULT_SAFETY_RESERVE_MIB,
 ) -> LocalRuntimePlan:
     """Select the fastest installed model that fits the first GPU with reserve."""
+    logger.info("Checking NVIDIA GPU availability and free VRAM")
     gpu = query_nvidia_gpus()[0]
+    logger.info(
+        "GPU detected: name=%s free=%dMiB total=%dMiB; querying installed Ollama models",
+        gpu.name,
+        gpu.memory_free_mib,
+        gpu.memory_total_mib,
+    )
     installed = list_ollama_models(base_url)
     try:
         version_data = _ollama_json(base_url, "/api/version")
@@ -289,6 +298,14 @@ def plan_local_runtime(
         headroom = effective_free_mib - requirement.total_required_mib
         if headroom >= safety_reserve_mib:
             statuses[model] = "selected"
+            logger.info(
+                "GPU runtime selected: model=%s context=%d required=%.0fMiB headroom=%.0fMiB Ollama=%s",
+                model,
+                context_tokens,
+                requirement.total_required_mib,
+                headroom,
+                ollama_version,
+            )
             return LocalRuntimePlan(
                 model=model,
                 context_tokens=context_tokens,

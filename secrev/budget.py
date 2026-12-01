@@ -19,6 +19,10 @@ _CHARS_PER_TOKEN = 3  # deliberately conservative (SPEC §8)
 MIN_USEFUL_TOKENS = 256
 
 
+class BudgetExhausted(Exception):
+    """No affordable dispatch remains; finalize the accepted partial report."""
+
+
 @dataclass(frozen=True)
 class Reservation:
     max_tokens: int
@@ -42,6 +46,7 @@ class BudgetTracker:
         self.spent = 0.0
         self._active_prompt_cost = 0.0
         self._streamed_tokens = 0
+        self._reservation: Reservation | None = None
 
     # -- estimation ----------------------------------------------------------
 
@@ -61,9 +66,9 @@ class BudgetTracker:
 
     # -- mechanism 1+2: reserve and clamp -------------------------------------
 
-    def reserve(self, prompt_chars: int) -> Reservation | None:
+    def reserve(self, prompt_chars: int, *, input_token_bound: int | None = None) -> Reservation | None:
         """None = even MIN_USEFUL_TOKENS of output is unaffordable → stop, no dispatch."""
-        est_prompt = self.est_tokens(prompt_chars)
+        est_prompt = input_token_bound if input_token_bound is not None else self.est_tokens(prompt_chars)
         prompt_cost = self.cost_in(est_prompt)
         if self.price_out > 0:
             affordable_out = math.floor((self.remaining - prompt_cost) / (self.price_out / 1_000_000))
@@ -77,7 +82,8 @@ class BudgetTracker:
             return None
         self._active_prompt_cost = prompt_cost
         self._streamed_tokens = 0
-        return Reservation(max_tokens, worst, est_prompt, prompt_cost)
+        self._reservation = Reservation(max_tokens, worst, est_prompt, prompt_cost)
+        return self._reservation
 
     # -- mechanism 3: stream meter --------------------------------------------
 
@@ -91,9 +97,24 @@ class BudgetTracker:
 
     # -- accounting ------------------------------------------------------------
 
+    def release_unbilled(self) -> float:
+        """Release a reservation only when the provider confirms no billing applies."""
+        return self.charge(Usage(0, 0), prompt_chars=0)
+
+    def charge_uncertain(self) -> float:
+        """A failed/aborted call may be billed. Hold its entire approved reservation."""
+        amount = self._reservation.worst_case_cost if self._reservation else 0.0
+        self.spent += amount
+        self._reservation = None
+        self._active_prompt_cost = 0.0
+        self._streamed_tokens = 0
+        return amount
+
     def charge(self, usage: Usage, prompt_chars: int) -> float:
         """Charge actual usage when reported; conservative estimate otherwise."""
         if usage.estimated:
+            if self._reservation is not None:
+                return self.charge_uncertain()
             est_prompt = self.est_tokens(prompt_chars)
             amount = self.cost_in(est_prompt) + self.cost_out(usage.completion_tokens)
         else:
@@ -101,4 +122,5 @@ class BudgetTracker:
         self.spent += amount
         self._active_prompt_cost = 0.0
         self._streamed_tokens = 0
+        self._reservation = None
         return amount

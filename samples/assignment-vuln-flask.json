@@ -1,0 +1,249 @@
+{
+ "schema_version": "2.0",
+ "project_profile": {
+  "trajectory_refs": [
+   10,
+   12,
+   18
+  ],
+  "evidence": [
+   {
+    "file_path": "app.py",
+    "line_start": 15,
+    "line_end": 15,
+    "quote": "app = Flask(__name__)"
+   },
+   {
+    "file_path": "requirements.txt",
+    "line_start": 1,
+    "line_end": 1,
+    "quote": "Flask==2.0.1"
+   },
+   {
+    "file_path": "app.py",
+    "line_start": 45,
+    "line_end": 45,
+    "quote": "    app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+   }
+  ],
+  "languages": [
+   "Python"
+  ],
+  "frameworks": [
+   "Flask"
+  ],
+  "how_it_runs": "Flask web app started via __main__ guard with app.run on 0.0.0.0:5000 in debug mode. Single-file Python application."
+ },
+ "attack_surface": {
+  "entry_points": [
+   {
+    "trajectory_refs": [
+     10,
+     20
+    ],
+    "kind": "api_route",
+    "description": "POST /login accepts username and password from form data, queries SQLite users.db with an f-string-built SQL query.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 18,
+     "line_end": 18,
+     "quote": "@app.route(\"/login\", methods=[\"POST\"])"
+    },
+    "id": "ep-1"
+   },
+   {
+    "trajectory_refs": [
+     10,
+     22
+    ],
+    "kind": "api_route",
+    "description": "GET /search accepts a q query parameter and executes a LIKE query built via string concatenation against users.db.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 33,
+     "line_end": 33,
+     "quote": "@app.route(\"/search\")"
+    },
+    "id": "ep-2"
+   }
+  ],
+  "trust_boundaries": [
+   {
+    "trajectory_refs": [
+     10,
+     24
+    ],
+    "description": "POST /login form fields username and password are untrusted input that flows directly into a SQL query string.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 20,
+     "line_end": 20,
+     "quote": "    username = request.form[\"username\"]"
+    },
+    "id": "tb-1"
+   },
+   {
+    "trajectory_refs": [
+     10,
+     26
+    ],
+    "description": "GET /search query parameter q is untrusted input that flows directly into a SQL LIKE query via string concatenation.",
+    "evidence": {
+     "file_path": "app.py",
+     "line_start": 35,
+     "line_end": 35,
+     "quote": "    q = request.args.get(\"q\", \"\")"
+    },
+    "id": "tb-2"
+   }
+  ],
+  "secrets_handling": {
+   "trajectory_refs": [
+    10,
+    28
+   ],
+   "evidence": [
+    {
+     "file_path": "app.py",
+     "line_start": 9,
+     "line_end": 9,
+     "quote": "SECRET_KEY = \"super-secret-key-123\"  # noqa: S105 — hardcoded secret, intentional fixture"
+    }
+   ],
+   "summary": "A hardcoded secret literal is defined as a module-level variable SECRET_KEY at app.py:9. However, it is never assigned to app.config['SECRET_KEY'] or app.secret_key anywhere in the code, so it is not connected to Flask's session/signing configuration. It is an unconnected module variable, not an active framework key."
+  },
+  "dependency_posture": {
+   "trajectory_refs": [
+    12,
+    30
+   ],
+   "evidence": [
+    {
+     "file_path": "requirements.txt",
+     "line_start": 1,
+     "line_end": 2,
+     "quote": "Flask==2.0.1\nWerkzeug==2.0.1"
+    }
+   ],
+   "manifest_files": [
+    "requirements.txt"
+   ],
+   "summary": "Two pinned dependencies: Flask==2.0.1 and Werkzeug==2.0.1. No lock file, no hash pinning. Version pins alone do not prove known vulnerability status."
+  }
+ },
+ "observations": [
+  {
+   "trajectory_refs": [
+    10,
+    32
+   ],
+   "title": "SQL injection via f-string in login handler",
+   "confidence": "high",
+   "rationale": "The login route builds a SQL query using an f-string that directly interpolates username and password from request.form. The resulting string is passed to cur.execute() at line 25 with no parameterization, allowing SQL injection through the form fields.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 24,
+    "line_end": 24,
+    "quote": "    query = f\"SELECT * FROM users WHERE username='{username}' AND password='{password}'\""
+   },
+   "id": "obs-1"
+  },
+  {
+   "trajectory_refs": [
+    10,
+    34
+   ],
+   "title": "SQL injection via string concatenation in search handler",
+   "confidence": "high",
+   "rationale": "The search route builds a SQL LIKE query by concatenating the q query parameter directly into the string passed to cur.execute(). No parameterized query is used, allowing SQL injection via the q parameter.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 38,
+    "line_end": 38,
+    "quote": "    cur.execute(\"SELECT * FROM users WHERE name LIKE '%\" + q + \"%'\")"
+   },
+   "id": "obs-2"
+  },
+  {
+   "trajectory_refs": [
+    10,
+    36
+   ],
+   "title": "Debug mode enabled on all interfaces",
+   "confidence": "high",
+   "rationale": "The application is started with debug=True and bound to 0.0.0.0. Debug mode enables the Werkzeug interactive debugger, which can expose sensitive information and potentially allow code execution if reachable. The README explicitly states this is a deliberately vulnerable fixture not to be deployed.",
+   "evidence": {
+    "file_path": "app.py",
+    "line_start": 45,
+    "line_end": 45,
+    "quote": "    app.run(host=\"0.0.0.0\", port=5000, debug=True)"
+   },
+   "id": "obs-3"
+  }
+ ],
+ "coverage_notes": {
+  "source": "agent_finish",
+  "summary": "Reviewed vuln-flask-app fixture: single-file Flask app with two SQL injection vulnerabilities (f-string in /login, string concat in /search), hardcoded but unconnected SECRET_KEY module variable, debug=True on 0.0.0.0, pinned Flask/Werkzeug 2.0.1. All categories covered with verbatim evidence.",
+  "checked": [
+   "project_profile",
+   "entry_points",
+   "trust_boundaries",
+   "secrets_handling",
+   "dependency_posture",
+   "observations"
+  ],
+  "not_checked": [
+   "No runtime behavior, no deployment context, no database schema, no authentication/authorization logic beyond SQL injection, no CSRF/XSS/SSRF vectors present in this single-file fixture."
+  ],
+  "statement": "This is a deliberately vulnerable single-file Flask fixture (README line 3). I mapped the project and recorded: project profile (Python/Flask, runs via app.run on 0.0.0.0:5000 debug=True); two API entry points (POST /login, GET /search); two trust boundaries (form fields username/password, query param q); secrets handling (hardcoded SECRET_KEY module variable at line 9, unconnected to Flask config); dependency posture (Flask==2.0.1, Werkzeug==2.0.1 pinned). Three observations recorded: SQL injection via f-string in login (line 24), SQL injection via string concatenation in search (line 38), and debug mode enabled on all interfaces (line 45). All findings are grounded in code read from the repository.",
+  "files_read": [
+   {
+    "file_path": "README.md",
+    "ranges": [
+     [
+      1,
+      4
+     ]
+    ]
+   },
+   {
+    "file_path": "app.py",
+    "ranges": [
+     [
+      1,
+      45
+     ]
+    ]
+   },
+   {
+    "file_path": "requirements.txt",
+    "ranges": [
+     [
+      1,
+      2
+     ]
+    ]
+   }
+  ],
+  "coverage_gaps": {}
+ },
+ "run_metadata": {
+  "run_id": "4efe3c012c96",
+  "provider": "openai-compatible",
+  "model": "baidu/ernie-5.5-flash-preview:free",
+  "iterations": 5,
+  "prompt_tokens": 29564,
+  "completion_tokens": 2353,
+  "cost_usd": 0.0,
+  "budget_usd": 0.0,
+  "outcome": "completed",
+  "stop_detail": "finish tool accepted",
+  "served_models": [
+   "nvidia/nemotron-3.5-lightning:free",
+   "nvidia/nemotron-3-ultra-550b-a55b:free",
+   "baidu/ernie-5.5-flash-preview:free",
+   "particle-ai/particle-1:free",
+   "nvidia/nemotron-3-ultra-550b-a55b:free"
+  ]
+ }
+}

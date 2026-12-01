@@ -18,6 +18,14 @@ from secrev.tools.fs_tools import build_fs_tools
 from secrev.tools.record_tools import build_record_tools
 from secrev.tools.registry import ToolRegistry
 
+TEST_COVERAGE_GAPS = {
+    "project_profile": "Not assessed by this focused contract test.",
+    "entry_points": "Not assessed by this focused contract test.",
+    "trust_boundaries": "Not assessed by this focused contract test.",
+    "secrets_handling": "Not assessed by this focused contract test.",
+    "dependency_posture": "Not assessed by this focused contract test.",
+}
+
 APP_PY = "import os\nSECRET = 'hunter2'\nprint('hi')\n"
 
 
@@ -98,6 +106,7 @@ def test_completed_run_produces_all_outputs(tmp_path: Path) -> None:
                 tool_call(
                     "finish",
                     {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
                         "summary": "tiny python script",
                         "checked": ["app.py"],
                         "not_checked": [],
@@ -195,6 +204,7 @@ def test_json_looking_string_args_stay_strings(tmp_path: Path) -> None:
                 tool_call(
                     "finish",
                     {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
                         "summary": '{"not": "json-evidence"}',
                         "checked": ["app.py"],
                         "not_checked": [],
@@ -232,6 +242,7 @@ def test_observation_trajectory_refs_resolve(tmp_path: Path) -> None:
                 tool_call(
                     "finish",
                     {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
                         "summary": "summary text",
                         "checked": ["app.py"],
                         "not_checked": [],
@@ -260,7 +271,13 @@ def test_status_line_in_tool_results(tmp_path: Path) -> None:
             tool_calls=[
                 tool_call(
                     "finish",
-                    {"summary": "summary text", "checked": ["."], "not_checked": [], "statement": "statement text"},
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["."],
+                        "not_checked": [],
+                        "statement": "statement text",
+                    },
                     "c2",
                 )
             ]
@@ -325,6 +342,7 @@ def test_ungrounded_citation_rejected_then_accepted(tmp_path: Path) -> None:
                 tool_call(
                     "finish",
                     {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
                         "summary": "summary text",
                         "checked": ["app.py"],
                         "not_checked": [],
@@ -377,7 +395,13 @@ def test_manifest_must_be_seen_before_dependency_record(tmp_path: Path) -> None:
             tool_calls=[
                 tool_call(
                     "finish",
-                    {"summary": "summary text", "checked": ["."], "not_checked": [], "statement": "statement text"},
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["."],
+                        "not_checked": [],
+                        "statement": "statement text",
+                    },
                     "c5",
                 )
             ]
@@ -403,6 +427,7 @@ def test_malformed_calls_fed_back_not_fatal(tmp_path: Path) -> None:
                 tool_call(
                     "finish",
                     {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
                         "summary": "summary text",
                         "checked": ["app.py"],
                         "not_checked": [],
@@ -443,6 +468,7 @@ def test_missing_file_tool_error_does_not_count_as_malformed(tmp_path: Path) -> 
             tool_call(
                 "finish",
                 {
+                    "coverage_gaps": TEST_COVERAGE_GAPS,
                     "summary": "summary text",
                     "checked": ["missing.txt"],
                     "not_checked": [],
@@ -452,12 +478,14 @@ def test_missing_file_tool_error_does_not_count_as_malformed(tmp_path: Path) -> 
             )
         ]
     )
-    _, result = run(tmp_path, [missing, missing, missing, finish])
+    _, result = run(
+        tmp_path, [missing, missing, missing, Step(tool_calls=[tool_call("read_file", {"path": "app.py"})]), finish]
+    )
     assert result.outcome == "completed"
 
 
 def test_state_summary_and_one_shot_compaction(tmp_path: Path) -> None:
-    cfg = mk_cfg(tmp_path, context_tokens=3000)
+    cfg = mk_cfg(tmp_path, context_tokens=4000)
     (cfg.workspace / "big.txt").write_text("x" * 1000 + "\n")
     update = Step(
         tool_calls=[
@@ -483,6 +511,7 @@ def test_state_summary_and_one_shot_compaction(tmp_path: Path) -> None:
             tool_call(
                 "finish",
                 {
+                    "coverage_gaps": TEST_COVERAGE_GAPS,
                     "summary": "summary text",
                     "checked": ["big.txt"],
                     "not_checked": [],
@@ -546,12 +575,18 @@ def test_budget_stream_abort(tmp_path: Path) -> None:
 
 def test_budget_charge_accumulates(tmp_path: Path) -> None:
     steps = [
-        Step(tool_calls=[tool_call("list_dir", {"path": "."}, "c1")], usage=None),
+        Step(tool_calls=[tool_call("read_file", {"path": "app.py"}, "c1")], usage=None),
         Step(
             tool_calls=[
                 tool_call(
                     "finish",
-                    {"summary": "summary text", "checked": ["."], "not_checked": [], "statement": "statement text"},
+                    {
+                        "coverage_gaps": TEST_COVERAGE_GAPS,
+                        "summary": "summary text",
+                        "checked": ["."],
+                        "not_checked": [],
+                        "statement": "statement text",
+                    },
                     "c2",
                 )
             ],
@@ -575,7 +610,9 @@ def test_provider_failure_degrades_gracefully(tmp_path: Path) -> None:
     from secrev.providers.base import ProviderError
 
     faults = [Step(fault=ProviderError("429", status=429, retryable=True)) for _ in range(5)]
-    _, result = run(tmp_path, faults, max_wall_seconds=60)
+    orch = Orchestrator(mk_cfg(tmp_path), provider=FakeProvider(faults))
+    orch.retry._sleep = lambda seconds: None  # exercise retry policy without wall-clock delay
+    result = orch.run()
     assert result.outcome == "provider_failure"
     assert result.report_md.exists()
     events = traj_events(tmp_path / "out" / "report.trajectory.jsonl")
@@ -599,3 +636,37 @@ def test_tool_schemas_inline_pydantic_refs_for_strict_parsers() -> None:
         encoded = json.dumps(schema.parameters)
         assert "$defs" not in encoded
         assert "$ref" not in encoded
+
+
+def test_progress_logs_precede_requests_and_retries_without_source_or_secrets(tmp_path, caplog):
+    from secrev.providers.base import ProviderError
+
+    caplog.set_level("INFO", logger="secrev")
+
+    class LoggedProvider(FakeProvider):
+        def chat(self, request, on_token):
+            assert "Model request starting:" in caplog.messages[-1]
+            return super().chat(request, on_token)
+
+    cfg = mk_cfg(tmp_path, max_iterations=1)
+    cfg.api_key = "credential-must-not-appear"
+    provider = LoggedProvider(
+        [
+            Step(fault=ProviderError("credential-must-not-appear", status=503, retryable=True)),
+            Step(tool_calls=[tool_call("read_file", {"path": "app.py"})]),
+        ]
+    )
+    orch = Orchestrator(cfg, provider=provider)
+
+    def check_wait(seconds):
+        assert "Retry waiting:" in caplog.messages[-1]
+
+    orch.retry._sleep = check_wait
+    result = orch.run()
+    assert result.outcome == "iteration_cap"
+    assert "Tool starting:" in caplog.text
+    assert "Tool finished:" in caplog.text
+    assert "Writing report JSON and Markdown:" in caplog.text
+    assert "Run finished:" in caplog.text
+    assert "hunter2" not in caplog.text
+    assert cfg.api_key not in caplog.text

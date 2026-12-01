@@ -123,11 +123,11 @@ def test_verify_model_paid() -> None:
     assert "prompt" in detail
 
 
-def test_verify_model_missing_pricing_counts_as_paid() -> None:
+def test_verify_model_missing_pricing_is_unknown() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"data": [{"id": "baidu/ernie-5.5-flash-preview:free"}]})
 
-    assert make_provider(handler).verify_model_free()[0] == "paid"
+    assert make_provider(handler).verify_model_free()[0] == "unknown"
 
 
 def test_verify_model_unknown_on_fetch_failure() -> None:
@@ -218,7 +218,7 @@ def test_free_model_gate_blocks_paid(tmp_path) -> None:
     orch = _mk_orch(tmp_path, model="paid/model")
     orch.provider = make_provider(handler, model="paid/model")
     with pytest.raises(SystemExit, match="not free"):
-        orch._verify_free_model()
+        orch._setup_openrouter(orch.cfg)
 
 
 def test_free_model_gate_allows_free(tmp_path) -> None:
@@ -227,7 +227,30 @@ def test_free_model_gate_allows_free(tmp_path) -> None:
 
     orch = _mk_orch(tmp_path, model="free/model")
     orch.provider = make_provider(handler, model="free/model")
-    orch._verify_free_model()  # no SystemExit
+    orch._setup_openrouter(orch.cfg)  # no SystemExit
+
+
+def test_catalog_unavailable_fails_before_inference(tmp_path) -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        return httpx.Response(503, text="catalog unavailable")
+
+    orch = _mk_orch(tmp_path)
+    orch.provider = make_provider(handler)
+    with pytest.raises(SystemExit, match="cannot verify OpenRouter pricing"):
+        orch._setup_openrouter(orch.cfg)
+    assert requests == ["/api/v1/models"]
+
+
+@pytest.mark.parametrize("price", ["NaN", "Infinity", "-0.001"])
+def test_invalid_catalog_price_is_not_budgetable(price) -> None:
+    provider = make_provider(lambda request: httpx.Response(200))
+    try:
+        assert provider.model_pricing("m", [model_entry("m", price, "0")]) is None
+    finally:
+        provider.close()
 
 
 def test_midstream_rate_limit_error_raises_retryable() -> None:
@@ -485,7 +508,13 @@ def test_chain_with_paid_model_is_config_error(tmp_path, monkeypatch) -> None:
     import secrev.orchestrator as orch_mod
     from secrev.config import RunConfig
 
-    catalog = {"data": [model_entry("paid/x", "0.001", "0.002"), model_entry("openrouter/free", "0", "0")]}
+    catalog = {
+        "data": [
+            model_entry("baidu/ernie-5.5-flash-preview:free", "0", "0"),
+            model_entry("paid/x", "0.001", "0.002"),
+            model_entry("openrouter/free", "0", "0"),
+        ]
+    }
 
     class PatchedProvider(OpenAICompatProvider):
         def __init__(self, base_url, model, api_key=None, **kw):

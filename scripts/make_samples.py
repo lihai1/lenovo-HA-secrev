@@ -1,15 +1,14 @@
 """Generate sample-run artifacts from the scripted transcripts (FakeProvider).
 
-These samples exercise the full pipeline (loop, tools, grounding, budget, trajectory,
-rendering) deterministically. They are NOT real-model runs — the real-model sample run
-(qwen3:4b/8b via Ollama) is produced next session and will replace/extend these.
+These samples exercise the full pipeline deterministically. They are NOT real-model
+runs; samples/assignment-flask.* holds the current live sample. Rewrite only known
+outputs and keep any unrelated files in the sample directories.
 
 Usage: uv run python scripts/make_samples.py
 """
 
 from __future__ import annotations
 
-import shutil
 import sys
 from pathlib import Path
 
@@ -28,9 +27,7 @@ SAMPLES = ROOT / "samples"
 def main() -> int:
     for name in ("vuln-flask-app", "node-express-api", "boring-lib", "adversarial-repo"):
         out_dir = SAMPLES / f"scripted-{name}"
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        out_dir.mkdir(parents=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
         cfg = RunConfig(
             workspace=FIXTURES / name,
             out=out_dir / "report.md",

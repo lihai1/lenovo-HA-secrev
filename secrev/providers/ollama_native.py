@@ -1,13 +1,13 @@
 """Ollama-native chat provider for local GPU runs.
 
-Uses /api/chat rather than the OpenAI-compatible shim so local mode can disable
-context shifting and prompt-cache state saving, both of which are unsafe for the
-agent loop on WSL2 GPU-PV.
+Uses /api/chat rather than the OpenAI-compatible shim for native tool calls.
+Cache/shift flags are requested but may be ignored by the Ollama runtime.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any
 
@@ -16,6 +16,7 @@ import httpx
 from .base import ChatRequest, ChatResponse, Message, ProviderError, RawToolCall, TokenMeter, Usage
 
 _CHARS_PER_TOKEN = 3
+logger = logging.getLogger(__name__)
 
 
 class OllamaNativeProvider:
@@ -72,8 +73,16 @@ class OllamaNativeProvider:
             "truncate": False,
         }
         start = time.monotonic()
+        logger.info(
+            "Ollama request opening: model=%s; waiting for model load/prompt evaluation and response", self.model
+        )
         try:
             with self._client.stream("POST", "/api/chat", json=body) as resp:
+                logger.info(
+                    "Ollama response headers received: status=%d elapsed=%.1fs; reading stream",
+                    resp.status_code,
+                    time.monotonic() - start,
+                )
                 if resp.status_code >= 400:
                     resp.read()
                     retry_after = resp.headers.get("retry-after")
@@ -98,13 +107,22 @@ class OllamaNativeProvider:
         usage = Usage()
         finish_reason = "stop"
         streamed_chars = 0
+        completed = False
+        first_chunk = True
         for line in resp.iter_lines():
             if not line:
                 continue
+            if first_chunk:
+                logger.info("Ollama first stream chunk received: elapsed=%.1fs", time.monotonic() - start)
+                first_chunk = False
             try:
                 chunk = json.loads(line)
-            except json.JSONDecodeError:
-                continue
+            except json.JSONDecodeError as exc:
+                raise ProviderError("invalid JSON in Ollama stream", retryable=True) from exc
+            if not isinstance(chunk, dict):
+                raise ProviderError("invalid Ollama stream object", retryable=True)
+            if chunk.get("error"):
+                raise ProviderError(f"Ollama stream error: {str(chunk['error'])[:500]}", retryable=True)
             message = chunk.get("message") or {}
             content = message.get("content")
             thinking = message.get("thinking")
@@ -115,6 +133,8 @@ class OllamaNativeProvider:
             if isinstance(thinking, str) and thinking:
                 thinking_parts.append(thinking)
                 chunk_chars += len(thinking)
+            if message.get("tool_calls"):
+                chunk_chars += len(json.dumps(message["tool_calls"], ensure_ascii=False))
             streamed_chars += chunk_chars
             if chunk_chars and on_token(max(1, streamed_chars // _CHARS_PER_TOKEN)) is False:
                 return ChatResponse(
@@ -138,13 +158,17 @@ class OllamaNativeProvider:
                 elif isinstance(arguments, str):
                     slot["arguments"] += arguments
             if chunk.get("done"):
+                completed = True
                 finish_reason = chunk.get("done_reason") or finish_reason
                 usage = Usage(
                     prompt_tokens=int(chunk.get("prompt_eval_count") or 0),
                     completion_tokens=int(chunk.get("eval_count") or 0),
                     estimated=False,
                 )
+                break
 
+        if not completed:
+            raise ProviderError("Ollama stream ended before done", retryable=True)
         calls = [
             RawToolCall(id=slot["id"] or f"call_{i}", name=slot["name"], arguments=slot["arguments"])
             for i, slot in sorted(tool_calls.items())
@@ -152,7 +176,6 @@ class OllamaNativeProvider:
         ]
         if usage.completion_tokens == 0 and (text_parts or thinking_parts or calls):
             usage = Usage(usage.prompt_tokens, streamed_chars // _CHARS_PER_TOKEN, estimated=True)
-        thinking = "".join(thinking_parts)
         return ChatResponse(
             text="".join(text_parts) or None,
             tool_calls=calls,

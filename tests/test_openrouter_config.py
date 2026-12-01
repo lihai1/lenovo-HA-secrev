@@ -18,7 +18,7 @@ from secrev.config import (
 
 def ns(**over: object) -> argparse.Namespace:
     base: dict[str, object] = {
-        "workspace": ".",
+        "workspace": "tests/fixtures/repos/vuln-flask-app",
         "out": "out/report.md",
         "budget": 1.0,
         "model": None,

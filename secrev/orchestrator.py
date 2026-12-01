@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .budget import BudgetTracker
-from .config import RunConfig, build_fallback_chain, parse_preferred_free_models
+from .budget import BudgetExhausted, BudgetTracker, Reservation
+from .config import RunConfig, build_fallback_chain, output_paths, parse_preferred_free_models, validate_output_location
 from .context_state import build_state_checkpoint
 from .ledger import GroundednessLedger
 from .local_runtime import plan_local_runtime
@@ -32,6 +33,7 @@ from .models import (
 )
 from .prompts import MISSING_STATE_NUDGE, NO_TOOL_CALL_NUDGE, SYSTEM_PROMPT
 from .providers.base import ChatRequest, ChatResponse, Provider, ProviderError, RawToolCall
+from .providers.gemini_native import GeminiProvider
 from .providers.ollama_native import OllamaNativeProvider
 from .providers.openai_compat import OpenAICompatProvider
 from .retry import RetryPolicy
@@ -59,6 +61,7 @@ CONTEXT_COMPACTION_KEEP_RECENT = 6
 _MAX_COMPACTIONS = 1
 CONTEXT_GUARD = 0.9
 PREVIEW_CAP = 4000
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -70,32 +73,11 @@ class RunResult:
     trajectory_json: Path | None
 
 
-def _recover_tool_call_from_text(text: str) -> RawToolCall | None:
-    """Recover one finish tool call that qwen3-instruct sometimes emits as plain text.
-
-    Only the terminal `finish` action is recovered. Exploration/record actions stay
-    malformed so the model keeps using the real structured tool-calling channel.
-    """
-    marker = '{"name": "finish"'
-    start = text.find(marker)
-    if start < 0:
-        return None
-    decoder = json.JSONDecoder()
-    try:
-        obj, _end = decoder.raw_decode(text[start:])
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(obj, dict) or obj.get("name") != "finish" or not isinstance(obj.get("arguments"), dict):
-        return None
-    try:
-        args = json.dumps(obj["arguments"], ensure_ascii=False, separators=(",", ":"))
-    except (TypeError, ValueError):
-        return None
-    return RawToolCall(id=f"recovered-finish-{int(time.time() * 1000)}", name="finish", arguments=args)
-
-
 class Orchestrator:
     def __init__(self, cfg: RunConfig, provider: Provider | None = None) -> None:
+        if provider is None and cfg.rotation:
+            raise SystemExit("config error: provider rotation is unfinished (ADR-0022); select a single provider")
+        validate_output_location(cfg.workspace, cfg.out)
         self.local_plan = None
         if cfg.local_mode and provider is None:
             self.local_plan = plan_local_runtime(
@@ -109,6 +91,16 @@ class Orchestrator:
         self.workspace = Workspace(cfg.workspace)
         if provider is not None:
             self.provider = provider
+        elif cfg.provider == "gemini":
+            if not cfg.api_key:
+                raise SystemExit("config error: GEMINI_API_KEY is not set (required for provider=gemini)")
+            if not cfg.price_in_per_mtok or not cfg.price_out_per_mtok:
+                print(
+                    "warning: Gemini pricing is unset or zero; budget accounting may underestimate charges; "
+                    "set SECREV_PRICE_IN_PER_MTOK and SECREV_PRICE_OUT_PER_MTOK",
+                    file=sys.stderr,
+                )
+            self.provider = GeminiProvider(cfg.model, cfg.api_key, temperature=cfg.extra_body.get("temperature"))
         elif cfg.provider == "local":
             self.provider = OllamaNativeProvider(cfg.base_url, cfg.model, cfg.api_key)
         else:
@@ -158,36 +150,22 @@ class Orchestrator:
     def _setup_openrouter(self, cfg: RunConfig) -> None:
         """ADR-0018 free-only guard + ADR-0021 fallback chain + startup pricing.
 
-        Explicit model (SECREV_MODEL/--model) runs alone — the user's deliberate
-        choice gets no silent rerouting. The default path gets the free fallback
-        chain: preferred list + discovered free models + the openrouter/free router.
-        Real pricing is fetched once and wired into budget accounting."""
+        Explicit models head the chain; fallback entries remain verified free.
+        Missing/unsupported pricing fails before any inference is dispatched."""
         assert isinstance(self.provider, OpenAICompatProvider)
         try:
             catalog = self.provider.fetch_models_catalog()
         except ProviderError as e:
-            print(
-                f"warning: OpenRouter /models fetch failed ({e}); continuing "
-                "without fallback chain and with env pricing",
-                file=sys.stderr,
-            )
-            self._verify_free_model()
-            return
+            raise SystemExit(f"config error: cannot verify OpenRouter pricing: {e}") from e
         pricing = self.provider.model_pricing(cfg.model, catalog)
-        if pricing is not None:
-            cfg.price_in_per_mtok = pricing[0] * 1_000_000
-            cfg.price_out_per_mtok = pricing[1] * 1_000_000
-            self.budget = BudgetTracker(
-                budget=cfg.budget,
-                price_in_per_mtok=cfg.price_in_per_mtok,
-                price_out_per_mtok=cfg.price_out_per_mtok,
-                configured_max_tokens=cfg.max_tokens,
+        if pricing is None:
+            raise SystemExit(f"config error: missing/unsupported pricing for {cfg.model}; no request dispatched")
+        if pricing != (0.0, 0.0) and not (cfg.model_explicit or cfg.allow_paid):
+            raise SystemExit(
+                "config error: default model is not free; choose a model explicitly or SECREV_ALLOW_PAID=1"
             )
-        if cfg.model_explicit:
-            # ADR-0022: explicit model heads the chain — it is the user's consented
-            # choice (exempt from the free-only guard); the fallback behind it stays
-            # free-only. Chain build continues below.
-            pass
+        cfg.price_in_per_mtok = pricing[0] * 1_000_000
+        cfg.price_out_per_mtok = pricing[1] * 1_000_000
         if os.environ.get("SECREV_FREE_FALLBACK", "1").strip().lower() in {"0", "false", "no", "off"}:
             return
         discovered = self.provider.discover_free_models()
@@ -209,7 +187,7 @@ class Orchestrator:
         if dropped_paid:
             raise SystemExit(
                 f"config error: fallback chain contains a paid model ({', '.join(dropped_paid)}); "
-                "fix OPENROUTER_PREFERRED_FREE_MODELS or set SECREV_ALLOW_PAID=1 to override"
+                "fix OPENROUTER_PREFERRED_FREE_MODELS; fallback entries must remain free"
             )
         if dropped_unknown:
             print(
@@ -225,21 +203,16 @@ class Orchestrator:
         self.provider.fallback_models = [m for m in kept if m != cfg.model]
         print(f"info: free fallback chain ({len(kept)}): {', '.join(kept)}", file=sys.stderr)
 
-    def _verify_free_model(self) -> None:
-        """ADR-0018: OpenRouter free-tier models only, unless SECREV_ALLOW_PAID=1."""
-        assert isinstance(self.provider, OpenAICompatProvider)
-        status, detail = self.provider.verify_model_free()
-        if status == "paid":
-            raise SystemExit(
-                f"config error: {self.cfg.model} is not free on OpenRouter ({detail}); "
-                "pick a free model or set SECREV_ALLOW_PAID=1 to override"
-            )
-        if status == "unknown":
-            print(f"warning: free-pricing check for {self.cfg.model}: {detail}; continuing", file=sys.stderr)
-
     def run(self) -> RunResult:
         started = time.monotonic()
-        out_paths = _out_paths(self.cfg.out)
+        logger.info(
+            "Run starting: provider=%s model=%s iterations=%d budget=$%.4f",
+            self.provider.name,
+            self.cfg.model,
+            self.cfg.max_iterations,
+            self.cfg.budget,
+        )
+        out_paths = output_paths(self.cfg.out)
         rec = TrajectoryRecorder(
             out_paths["trajectory_jsonl"],
             header={
@@ -267,6 +240,8 @@ class Orchestrator:
         except Exception as e:  # noqa: BLE001 — degrade, never crash without outputs
             stop_reason, stop_detail = "internal_error", f"{type(e).__name__}: {e}"
         report = self._finalize(rec, stop_reason, stop_detail)
+        if report is None:
+            stop_reason = "internal_error"
         summary = {
             "outcome": stop_reason,
             "iterations": self.iteration,
@@ -279,153 +254,257 @@ class Orchestrator:
             "completion_tokens": self.completion_tokens_total,
             "wall_ms": int((time.monotonic() - started) * 1000),
         }
+        logger.info(
+            "Writing final trajectory: outcome=%s calls=%d retries=%d", stop_reason, self.llm_calls, self.retries
+        )
         traj_path = rec.finalize(summary, out_path=out_paths["trajectory_json"])
+        logger.info(
+            "Run finished: outcome=%s elapsed=%.1fs cost=$%.6f",
+            stop_reason,
+            time.monotonic() - started,
+            self.cost_total,
+        )
         return RunResult(stop_reason, report, out_paths["report_md"], out_paths["report_json"], traj_path)
 
-    def _chat(self, req: ChatRequest, prompt_chars: int) -> ChatResponse:
-        return self.provider.chat(req, self.budget.meter)
-
-    def _loop(self, rec: TrajectoryRecorder, started: float) -> tuple[str, str]:
-        while True:
-            if self.iteration >= self.cfg.max_iterations:
-                return "iteration_cap", f"hit --max-iterations {self.cfg.max_iterations}"
-            self.iteration += 1
-            if time.monotonic() - started > self.cfg.max_wall_seconds:
-                return "timeout", f"exceeded --max-wall-seconds {self.cfg.max_wall_seconds}"
-            prompt_chars = sum(len(str(m.get("content") or "")) for m in self.messages)
-            if self._last_prompt_tokens:
-                delta_chars = max(0, prompt_chars - self._last_prompt_chars)
-                est_prompt = self._last_prompt_tokens + math.ceil(delta_chars / _DELTA_CHARS_PER_TOKEN)
-            else:
-                est_prompt = math.ceil(prompt_chars / _INITIAL_CHARS_PER_TOKEN)
-            needs_compaction = est_prompt > CONTEXT_COMPACTION_TRIGGER * self.cfg.context_tokens
-            if needs_compaction and self.compactions < _MAX_COMPACTIONS:
-                if self.state_summary is None:
-                    return (
-                        "context_overflow",
-                        "state summary missing or invalid at the 70% compaction trigger",
-                    )
-                self._compact_context(rec)
-                prompt_chars = sum(len(str(m.get("content") or "")) for m in self.messages)
-                if self._last_prompt_tokens:
-                    delta_chars = max(0, prompt_chars - self._last_prompt_chars)
-                    est_prompt = self._last_prompt_tokens + math.ceil(delta_chars / _DELTA_CHARS_PER_TOKEN)
-                else:
-                    est_prompt = math.ceil(prompt_chars / _INITIAL_CHARS_PER_TOKEN)
-            if est_prompt > CONTEXT_GUARD * self.cfg.context_tokens:
-                return (
-                    "context_overflow",
-                    f"prompt ~{est_prompt} tokens exceeds guard {int(CONTEXT_GUARD * self.cfg.context_tokens)}",
-                )
-
-            reservation = self.budget.reserve(prompt_chars)
-            if reservation is None:
-                rec.emit(
-                    "budget_event",
-                    {
-                        "action": "refuse",
-                        "spent_usd": round(self.budget.spent, 6),
-                        "remaining_usd": round(self.budget.remaining, 6),
-                    },
-                    iteration=self.iteration,
-                )
-                return (
-                    "budget_exhausted",
-                    f"next call (worst case) would exceed budget ${self.cfg.budget}",
-                )
-
-            req = ChatRequest(
-                messages=self.messages,
-                tools=self.registry.schemas(),
-                max_tokens=reservation.max_tokens,
+    def _chat(self, req: ChatRequest) -> ChatResponse:
+        started = time.monotonic()
+        self.llm_calls += 1
+        try:
+            return self.provider.chat(req, self.budget.meter)
+        except Exception as error:
+            logger.warning(
+                "Model request failed: iteration=%d elapsed=%.1fs type=%s status=%s",
+                self.iteration,
+                time.monotonic() - started,
+                type(error).__name__,
+                getattr(error, "status", None),
             )
-            self._last_request_seq = rec.emit(
-                "llm_request",
-                {
-                    "new_messages": self._new_since_last,
-                    "message_count": len(self.messages),
-                    "prompt_sha256": hashlib.sha256(
-                        json.dumps(self.messages, ensure_ascii=False, default=str).encode()
-                    ).hexdigest()[:16],
-                    "est_prompt_tokens": reservation.est_prompt_tokens,
-                    "max_tokens": reservation.max_tokens,
-                    "reserved_usd": round(reservation.worst_case_cost, 6),
-                },
-                iteration=self.iteration,
-            )
-            self._new_since_last = []
-
-            def _on_retry(attempt: int, err: ProviderError, wait: float) -> None:
-                self.retries += 1
-                rec.emit(
-                    "llm_retry",
-                    {
-                        "attempt": attempt,
-                        "status": err.status,
-                        "error": str(err)[:500],
-                        "retryable": err.retryable,
-                        "wait_s": round(wait, 2),
-                    },
-                    parent_seq=self._last_request_seq,
-                    iteration=self.iteration,
-                )
-
-            try:
-                resp = self.retry.call(
-                    lambda req=req, pc=prompt_chars: self._chat(req, pc),
-                    on_retry=_on_retry,
-                    can_afford=lambda pc=prompt_chars: self.budget.reserve(pc) is not None,
-                )
-            except ProviderError as e:
-                return "provider_failure", f"{e.status or 'network'}: {e}"
-
-            charge = self.budget.charge(resp.usage, prompt_chars)
+            unbilled = isinstance(error, ProviderError) and error.billable is False
+            charge = self.budget.release_unbilled() if unbilled else self.budget.charge_uncertain()
             self.cost_total += charge
-            self.llm_calls += 1
-            self.prompt_tokens_total += resp.usage.prompt_tokens
-            self.completion_tokens_total += resp.usage.completion_tokens
-            self._last_prompt_tokens = resp.usage.prompt_tokens or None
-            self._last_prompt_chars = prompt_chars
-            if resp.model and (not self.served_models or self.served_models[-1] != resp.model):
-                self.served_models.append(resp.model)
-            rec.emit(
+            self.rec.emit(
                 "llm_response",
                 {
-                    "model": resp.model,
-                    "text": resp.text,
-                    "tool_calls": [{"id": c.id, "name": c.name, "arguments_raw": c.arguments} for c in resp.tool_calls],
-                    "finish_reason": resp.finish_reason,
-                    "usage": {
-                        "prompt_tokens": resp.usage.prompt_tokens,
-                        "completion_tokens": resp.usage.completion_tokens,
-                        "estimated": resp.usage.estimated,
-                    },
-                    "latency_ms": resp.latency_ms,
-                    "cost_usd": round(charge, 6),
-                    "reasoning": resp.reasoning,
+                    "outcome": "failed",
+                    "cost_usd": charge,
+                    "cost_is_upper_bound": not unbilled,
+                    "billing_status": "unbilled" if unbilled else "unknown",
+                    "latency_ms": int((time.monotonic() - started) * 1000),
                 },
                 parent_seq=self._last_request_seq,
                 iteration=self.iteration,
             )
-            if resp.finish_reason == "aborted":
+            raise
+
+    def _loop(self, rec: TrajectoryRecorder, started: float) -> tuple[str, str]:
+        """Own the run lifecycle; helpers prepare, dispatch and account for each turn."""
+        while True:
+            if self.iteration >= self.cfg.max_iterations:
+                return "iteration_cap", f"hit --max-iterations {self.cfg.max_iterations}"
+            if time.monotonic() - started > self.cfg.max_wall_seconds:
+                return "timeout", f"exceeded --max-wall-seconds {self.cfg.max_wall_seconds}"
+            self.iteration += 1
+
+            # Compact before costing the request, so reservations match dispatched input.
+            context_error = self._prepare_context(rec)
+            if context_error:
+                return "context_overflow", context_error
+            prompt_chars = self._prompt_chars()
+            try:
+                response = self._call_with_retries(rec, prompt_chars)
+            except BudgetExhausted as exc:
+                return "budget_exhausted", str(exc)
+            except ProviderError as exc:
+                return "provider_failure", f"{exc.status or 'network'}: {exc}"
+
+            # Account before accepting any model action, including a terminal finish.
+            self._record_response(rec, response, prompt_chars)
+            if response.finish_reason == "aborted":
                 rec.emit(
-                    "llm_abort",
-                    {"reason": "budget threshold reached mid-stream"},
-                    parent_seq=self._last_request_seq,
+                    "llm_abort", {"reason": "budget threshold reached mid-stream"}, parent_seq=self._last_request_seq
                 )
                 return "budget_exhausted", "stream aborted at budget threshold"
-
-            self._new_since_last = self._append_response_and_collect(resp, rec)
+            self._new_since_last = self._append_response_and_collect(response, rec)
             if self.records.finish is not None:
                 return "completed", "finish tool accepted"
             if self.malformed_streak >= _MAX_MALFORMED_STREAK:
-                return (
-                    "malformed_output",
-                    f"{self.malformed_streak} consecutive malformed responses",
-                )
+                return "malformed_output", f"{self.malformed_streak} consecutive malformed responses"
+
+    def _prompt_chars(self) -> int:
+        return sum(len(str(message.get("content") or "")) for message in self.messages)
+
+    def _estimated_context_tokens(self) -> int:
+        chars = self._prompt_chars()
+        if self._last_prompt_tokens:
+            delta = max(0, chars - self._last_prompt_chars)
+            return self._last_prompt_tokens + math.ceil(delta / _DELTA_CHARS_PER_TOKEN)
+        return math.ceil(chars / _INITIAL_CHARS_PER_TOKEN)
+
+    def _prepare_context(self, rec: TrajectoryRecorder) -> str | None:
+        """Apply the accepted one-shot checkpoint policy; return an honest stop detail."""
+        estimate = self._estimated_context_tokens()
+        if estimate > CONTEXT_COMPACTION_TRIGGER * self.cfg.context_tokens and self.compactions < _MAX_COMPACTIONS:
+            if self.state_summary is None:
+                return "state summary missing or invalid at the 70% compaction trigger"
+            self._compact_context(rec)
+            estimate = self._estimated_context_tokens()
+        if estimate > CONTEXT_GUARD * self.cfg.context_tokens:
+            return f"prompt ~{estimate} tokens exceeds guard {int(CONTEXT_GUARD * self.cfg.context_tokens)}"
+        return None
+
+    def _request_snapshot(self) -> dict:
+        """Self-contained model input, excluding authentication/transport credentials."""
+        return {
+            "messages": self.messages,
+            "tools": [asdict(tool) for tool in self.registry.schemas()],
+            "extra_body": self.cfg.extra_body,
+            "model": self.cfg.model,
+            "provider": self.provider.name,
+            "fallback_models": getattr(self.provider, "fallback_models", []),
+        }
+
+    @staticmethod
+    def _input_token_bound(snapshot: dict) -> int:
+        """Budget conservatively by UTF-8 bytes plus message/schema framing allowance.
+
+        Unlike the context heuristic, this covers tool schemas, arguments, reasoning
+        history and sampling settings. Provider output caps remain the primary rail.
+        """
+        size = len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
+        return size + 1024 + 128 * (len(snapshot["messages"]) + len(snapshot["tools"]))
+
+    def _reserve_request(self, rec: TrajectoryRecorder, prompt_chars: int, token_bound: int) -> Reservation:
+        reservation = self.budget.reserve(prompt_chars, input_token_bound=token_bound)
+        if reservation is None:
+            rec.emit(
+                "budget_event",
+                {
+                    "action": "refuse",
+                    "spent_usd": self.budget.spent,
+                    "remaining_usd": self.budget.remaining,
+                },
+                iteration=self.iteration,
+            )
+            raise BudgetExhausted(f"next call would exceed budget ${self.cfg.budget}")
+        return reservation
+
+    def _call_with_retries(self, rec: TrajectoryRecorder, prompt_chars: int) -> ChatResponse:
+        """Every attempt gets its own reservation, actual clamp and trajectory input."""
+        snapshot = self._request_snapshot()
+        token_bound = self._input_token_bound(snapshot)
+        attempt = 0
+
+        def dispatch_attempt() -> ChatResponse:
+            nonlocal attempt
+            reservation = self._reserve_request(rec, prompt_chars, token_bound)
+            attempt += 1
+            request = ChatRequest(self.messages, self.registry.schemas(), reservation.max_tokens)
+            self._last_request_seq = rec.emit(
+                "llm_request",
+                {
+                    **snapshot,
+                    "attempt": attempt,
+                    "message_count": len(self.messages),
+                    "prompt_sha256": hashlib.sha256(json.dumps(self.messages, ensure_ascii=False).encode()).hexdigest()[
+                        :16
+                    ],
+                    "max_tokens": reservation.max_tokens,
+                    "reserved_usd": reservation.worst_case_cost,
+                    "est_prompt_tokens": reservation.est_prompt_tokens,
+                },
+                iteration=self.iteration,
+            )
+            logger.info(
+                "Model request starting: iteration=%d/%d attempt=%d/%d model=%s messages=%d "
+                "max_tokens=%d remaining_budget=$%.6f",
+                self.iteration,
+                self.cfg.max_iterations,
+                attempt,
+                self.retry.max_attempts,
+                self.cfg.model,
+                len(self.messages),
+                request.max_tokens,
+                self.budget.remaining,
+            )
+            return self._chat(request)
+
+        return self.retry.call(
+            dispatch_attempt,
+            on_retry=self._record_retry,
+            can_afford=lambda: self._reserve_request(rec, prompt_chars, token_bound) is not None,
+        )
+
+    def _record_retry(self, attempt: int, error: ProviderError, wait: float) -> None:
+        logger.warning(
+            "Retry waiting: iteration=%d next_attempt=%d/%d status=%d wait=%.1fs",
+            self.iteration,
+            attempt + 1,
+            self.retry.max_attempts,
+            error.status,
+            wait,
+        )
+        self.retries += 1
+        self.rec.emit(
+            "llm_retry",
+            {
+                "attempt": attempt,
+                "status": error.status,
+                "error": str(error)[:500],
+                "retryable": error.retryable,
+                "wait_s": round(wait, 2),
+            },
+            parent_seq=self._last_request_seq,
+            iteration=self.iteration,
+        )
+
+    def _record_response(self, rec: TrajectoryRecorder, resp: ChatResponse, prompt_chars: int) -> None:
+        """Charge known usage (or the reservation) and persist output before dispatch."""
+        logger.info(
+            "Model request finished: iteration=%d elapsed=%.1fs finish=%s tool_calls=%d "
+            "prompt_tokens=%d completion_tokens=%d",
+            self.iteration,
+            resp.latency_ms / 1000,
+            resp.finish_reason,
+            len(resp.tool_calls),
+            resp.usage.prompt_tokens,
+            resp.usage.completion_tokens,
+        )
+        charge = (
+            self.budget.charge_uncertain()
+            if resp.finish_reason == "aborted"
+            else self.budget.charge(resp.usage, prompt_chars)
+        )
+        self.cost_total += charge
+        self.prompt_tokens_total += resp.usage.prompt_tokens
+        self.completion_tokens_total += resp.usage.completion_tokens
+        self._last_prompt_tokens = resp.usage.prompt_tokens or None
+        self._last_prompt_chars = prompt_chars
+        if resp.model and (not self.served_models or self.served_models[-1] != resp.model):
+            self.served_models.append(resp.model)
+        rec.emit(
+            "llm_response",
+            {
+                "model": resp.model,
+                "text": resp.text,
+                "tool_calls": [{"id": c.id, "name": c.name, "arguments_raw": c.arguments} for c in resp.tool_calls],
+                "finish_reason": resp.finish_reason,
+                "usage": {
+                    "prompt_tokens": resp.usage.prompt_tokens,
+                    "completion_tokens": resp.usage.completion_tokens,
+                    "estimated": resp.usage.estimated,
+                },
+                "latency_ms": resp.latency_ms,
+                "cost_usd": round(charge, 6),
+                "cost_is_upper_bound": resp.usage.estimated or resp.finish_reason == "aborted",
+                "reasoning": resp.reasoning,
+            },
+            parent_seq=self._last_request_seq,
+            iteration=self.iteration,
+        )
 
     def _compact_context(self, rec: TrajectoryRecorder) -> None:
         """One-shot bounded compaction: system + mechanical checkpoint + recent turns."""
+        logger.info("Compacting context: iteration=%d messages=%d", self.iteration, len(self.messages))
         assert self.state_summary is not None
         before_chars = sum(len(str(m.get("content") or "")) for m in self.messages)
         checkpoint = build_state_checkpoint(
@@ -435,6 +514,7 @@ class Orchestrator:
             self.iteration,
             self.cfg.max_iterations,
         )
+        before_messages = len(self.messages)
         kept = self.messages[-CONTEXT_COMPACTION_KEEP_RECENT:]
         self.messages = [self.messages[0], {"role": "user", "content": checkpoint}, *kept]
         self.compactions += 1
@@ -443,11 +523,12 @@ class Orchestrator:
             "context_compaction",
             {
                 "trigger": "70% context guard",
-                "before_messages": len(self.messages) - 2 - CONTEXT_COMPACTION_KEEP_RECENT,
+                "before_messages": before_messages,
                 "after_messages": len(self.messages),
                 "before_chars": before_chars,
                 "after_chars": after_chars,
                 "kept_recent": CONTEXT_COMPACTION_KEEP_RECENT,
+                "messages": self.messages,
                 "summary_finished": len(self.state_summary.finished),
                 "summary_remaining": len(self.state_summary.remaining),
             },
@@ -458,9 +539,6 @@ class Orchestrator:
         """Append assistant message + tool results to history; returns new messages for trajectory."""
         new: list[dict] = []
         if resp.text and not resp.tool_calls:
-            candidate = _recover_tool_call_from_text(resp.text)
-            if candidate is not None:
-                resp = replace(resp, tool_calls=[candidate], text="", finish_reason="tool_calls")
             msg: dict = {"role": "assistant", "content": resp.text}
             if resp.reasoning:
                 msg.update(resp.reasoning)
@@ -494,6 +572,8 @@ class Orchestrator:
         return new
 
     def _dispatch_one(self, call: RawToolCall, rec: TrajectoryRecorder) -> dict:
+        started = time.monotonic()
+        logger.info("Tool starting: iteration=%d tool=%s", self.iteration, call.name)
         self.tool_calls += 1
         call_seq = rec.emit(
             "tool_call",
@@ -516,6 +596,14 @@ class Orchestrator:
             state_summary=self.state_summary,
         )
         out = self.registry.dispatch(call.name, call.arguments, ctx)
+        logger.info(
+            "Tool finished: iteration=%d tool=%s ok=%s error_kind=%s elapsed=%.3fs",
+            self.iteration,
+            call.name,
+            out.ok,
+            out.error_kind,
+            time.monotonic() - started,
+        )
         if call.name == "update_state" and out.ok and ctx.state_summary is not None:
             self.state_summary = ctx.state_summary
         call_key = (call.name, call.arguments)
@@ -537,8 +625,6 @@ class Orchestrator:
         if out.ok and ctx.status_line:
             content += f"\n\n{ctx.status_line}"
         result_chars = len(content)  # full size before truncation — observability
-        if len(content) > 8000:
-            content = content[:8000] + "\n…[truncated]"
         rec.emit(
             "tool_result",
             {
@@ -548,6 +634,7 @@ class Orchestrator:
                 "error_kind": out.error_kind,
                 "record_id": out.record_id,
                 "result_preview": content[:PREVIEW_CAP],
+                "result": content,
                 "result_chars": result_chars,
                 "coerced_args": out.meta.get("coerced_args"),
             },
@@ -567,10 +654,13 @@ class Orchestrator:
     # -- finalize: one pipeline for every stop reason -------------------------
 
     def _finalize(self, rec: TrajectoryRecorder, outcome: str, stop_detail: str) -> Report | None:
+        logger.info(
+            "Writing report JSON and Markdown: outcome=%s observations=%d", outcome, len(self.records.observations)
+        )
         rec.emit("stop", {"reason": outcome, "detail": stop_detail}, iteration=self.iteration)
-        report = self._build_report(outcome, stop_detail)
-        out_paths = _out_paths(self.cfg.out)
+        out_paths = output_paths(self.cfg.out)
         try:
+            report = self._build_report(outcome, stop_detail)
             out_paths["report_json"].write_text(report.model_dump_json(indent=1), encoding="utf-8")
             from .render import render_markdown
 
@@ -621,6 +711,7 @@ class Orchestrator:
                 not_checked=r.finish.not_checked,
                 statement=r.finish.statement,
                 files_read=self._files_read_list(),
+                coverage_gaps=r.finish.coverage_gaps,
             )
         else:
             coverage = self._generated_coverage(outcome, stop_detail)
@@ -654,7 +745,7 @@ class Orchestrator:
 
     def _generated_coverage(self, outcome: str, stop_detail: str) -> CoverageNotes:
         files, lines = self.ledger.stats()
-        checked = [f"listed workspace root and read {files} file(s) ({lines} lines total)"]
+        checked = [f"read {files} file(s) ({lines} lines total)"]
         return CoverageNotes(
             source="generated_on_stop",
             checked=checked,
@@ -682,13 +773,3 @@ def _with_refs(cls_name: str, record, seqs: list[int], ledger: GroundednessLedge
     if extra:
         data.update(extra)
     return cls(**data)
-
-
-def _out_paths(out: Path) -> dict[str, Path]:
-    stem = out.with_suffix("") if out.suffix else out
-    return {
-        "report_md": out if out.suffix == ".md" else stem.with_suffix(".md"),
-        "report_json": stem.with_suffix(".json"),
-        "trajectory_jsonl": stem.with_suffix(".trajectory.jsonl"),
-        "trajectory_json": stem.with_suffix(".trajectory.json"),
-    }

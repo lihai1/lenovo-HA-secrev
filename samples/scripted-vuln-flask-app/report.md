@@ -1,6 +1,6 @@
 # Security review report
 
-*Run `9b839bf79376` — provider `fake`, model `fake-scripted`, 8 iterations, cost $0.0000 of $10.00 budget, outcome: **completed** (finish tool accepted)*
+*Run `a6947d639307` — provider `fake`, model `fake-scripted`, 9 iterations, cost $0.0000 of $10.00 budget, outcome: **completed** (finish tool accepted)*
 
 ## Project profile
 
@@ -22,7 +22,7 @@
 
 ### Secrets handling
 
-A Flask SECRET_KEY is hardcoded in source; no environment or vault usage found in the files read.
+A module-level SECRET_KEY literal exists; no assignment to Flask configuration appears in app.py. Runtime secret configuration is unknown.
   - Evidence: `app.py:9-9`
 
 ### Dependency posture
@@ -38,15 +38,15 @@ User-controlled username and password are interpolated directly into the SQL str
 
 - Evidence: `app.py:24-25`
 - Quote: `query = f"SELECT * FROM users WHERE username='{username}' AND password='{password}'"`
-- Trajectory refs: seq [8, 32]
+- Trajectory refs: seq [12, 36]
 
 ### obs-2: Hardcoded SECRET_KEY in source (confidence: high)
 
-The Flask secret key is a literal string committed in app.py rather than loaded from the environment.
+A module-level SECRET_KEY string is present. The file does not connect it to Flask configuration, so session-signing impact is not established.
 
 - Evidence: `app.py:9-9`
 - Quote: `SECRET_KEY = "super-secret-key-123"`
-- Trajectory refs: seq [8, 36]
+- Trajectory refs: seq [12, 40]
 
 ## Coverage
 
@@ -65,5 +65,6 @@ Small Flask app with two routes; both build SQL from untrusted input; secret key
 Two high-confidence observations recorded; both trace to lines read via read_file.
 
 **Files read (from the groundedness ledger):**
+- `README.md` lines 1-4
 - `app.py` lines 1-45
 - `requirements.txt` lines 1-2

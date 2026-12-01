@@ -2,8 +2,8 @@
  "schema_version": "2.0",
  "project_profile": {
   "trajectory_refs": [
-   8,
-   12
+   12,
+   16
   ],
   "evidence": [
    {
@@ -37,6 +37,15 @@
   "statement": "Nothing notable stood out: no input parsing, no network, no secrets, no dependencies. Here is what I checked and why: the only source file in full, plus the README.",
   "files_read": [
    {
+    "file_path": "README.md",
+    "ranges": [
+     [
+      1,
+      3
+     ]
+    ]
+   },
+   {
     "file_path": "strutil.py",
     "ranges": [
      [
@@ -45,18 +54,25 @@
      ]
     ]
    }
-  ]
+  ],
+  "coverage_gaps": {
+   "entry_points": "Not assessed in this scripted review; no completeness claim for this category.",
+   "trust_boundaries": "Not assessed in this scripted review; no completeness claim for this category.",
+   "secrets_handling": "Not assessed in this scripted review; no completeness claim for this category.",
+   "dependency_posture": "Not assessed in this scripted review; no completeness claim for this category."
+  }
  },
  "run_metadata": {
-  "run_id": "854cab64e8ea",
+  "run_id": "67717d58b71c",
   "provider": "fake",
   "model": "fake-scripted",
-  "iterations": 4,
+  "iterations": 5,
   "prompt_tokens": 5300,
   "completion_tokens": 250,
   "cost_usd": 0.0,
   "budget_usd": 10.0,
   "outcome": "completed",
-  "stop_detail": "finish tool accepted"
+  "stop_detail": "finish tool accepted",
+  "served_models": []
  }
 }

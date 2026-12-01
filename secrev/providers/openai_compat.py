@@ -8,15 +8,13 @@ RetryPolicy decides (SPEC §3.3).
 from __future__ import annotations
 
 import json
+import math
 import time
 from typing import Any
 
 import httpx
 
 from .base import ChatRequest, ChatResponse, ProviderError, RawToolCall, TokenMeter, Usage
-
-# conservative estimate used for mid-stream abort decisions (chars per token)
-_CHARS_PER_TOKEN = 3
 
 
 class OpenAICompatProvider:
@@ -36,6 +34,9 @@ class OpenAICompatProvider:
     ) -> None:
         self.model = model
         self._extra_body = dict(extra_body or {})
+        unsupported = set(self._extra_body) - {"temperature", "top_p", "reasoning", "response_format"}
+        if unsupported:
+            raise ValueError(f"unsupported request overrides: {sorted(unsupported)}")
         self.fallback_models = list(fallback_models or [])
         self._rotation = 0
         headers = {"Content-Type": "application/json"}
@@ -71,7 +72,8 @@ class OpenAICompatProvider:
             window.append(catch_all)
         return list(dict.fromkeys(window))[:3]
 
-    def chat(self, req: ChatRequest, on_token: TokenMeter) -> ChatResponse:
+    def _build_chat_body(self, req: ChatRequest) -> dict[str, Any]:
+        """Keep transport serialization separate from streaming and accounting."""
         body: dict[str, Any] = {
             "model": self.model,
             "messages": req.messages,
@@ -96,14 +98,24 @@ class OpenAICompatProvider:
             body["models"] = models_array
             body["route"] = "fallback"
         body.update(self._extra_body)
+        return body
+
+    def chat(self, req: ChatRequest, on_token: TokenMeter) -> ChatResponse:
+        # stream=True on send is essential: a buffered post makes abort too late.
+        body = self._build_chat_body(req)
         start = time.monotonic()
         try:
-            resp = self._client.post("/chat/completions", json=body)
+            request = self._client.build_request("POST", "/chat/completions", json=body)
+            resp = self._client.send(request, stream=True)
         except httpx.ConnectError as e:
             raise ProviderError(f"connect failed: {e}", status=0, retryable=True) from e
         except httpx.TimeoutException as e:
             raise ProviderError(f"timeout: {e}", status=0, retryable=True) from e
         if resp.status_code >= 400:
+            try:
+                resp.read()
+            finally:
+                resp.close()
             retry_after = resp.headers.get("retry-after")
             retryable = resp.status_code == 429 or resp.status_code >= 500
             message = f"HTTP {resp.status_code}: {resp.text[:500]}"
@@ -122,10 +134,11 @@ class OpenAICompatProvider:
         tool_calls: dict[int, dict[str, Any]] = {}
         reasoning_details: list[Any] = []
         reasoning_text: str | None = None
-        usage = Usage()
+        usage = Usage(estimated=True)
         finish_reason = "stop"
-        streamed_chars = 0
+        streamed_bytes = 0
         served_model: str | None = None
+        stream_completed = False
         try:
             try:
                 for line in resp.iter_lines():
@@ -133,6 +146,7 @@ class OpenAICompatProvider:
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
+                        stream_completed = True
                         break
                     try:
                         chunk = json.loads(data)
@@ -157,21 +171,19 @@ class OpenAICompatProvider:
                     if choices[0].get("finish_reason"):
                         finish_reason = choices[0]["finish_reason"]
                     content = delta.get("content")
+                    # Meter every generated channel, including arguments/reasoning.
+                    chunk_bytes = len(json.dumps(delta, ensure_ascii=False).encode("utf-8")) if delta else 0
+                    streamed_bytes += chunk_bytes
+                    if chunk_bytes and on_token(chunk_bytes) is False:
+                        return ChatResponse(
+                            text=None,
+                            usage=Usage(usage.prompt_tokens, streamed_bytes, estimated=True),
+                            finish_reason="aborted",
+                            latency_ms=_ms(start),
+                            raw={"aborted": True},
+                        )
                     if content:
                         text_parts.append(content)
-                        streamed_chars += len(content)
-                        if on_token(max(1, streamed_chars // _CHARS_PER_TOKEN)) is False:
-                            return ChatResponse(
-                                text=None,
-                                usage=Usage(
-                                    usage.prompt_tokens,
-                                    streamed_chars // _CHARS_PER_TOKEN,
-                                    estimated=True,
-                                ),
-                                finish_reason="aborted",
-                                latency_ms=_ms(start),
-                                raw={"aborted": True},
-                            )
                     rd = delta.get("reasoning_details")
                     if rd:
                         reasoning_details.extend(rd if isinstance(rd, list) else [rd])
@@ -195,12 +207,15 @@ class OpenAICompatProvider:
         except httpx.HTTPError as e:
             raise ProviderError(f"stream error: {e}", status=0, retryable=True) from e
 
+        if not stream_completed:
+            raise ProviderError("stream ended before [DONE]; usage may be incomplete", retryable=True)
+
         calls = [
             RawToolCall(id=slot["id"] or f"call_{i}", name=slot["name"], arguments=slot["arguments"])
             for i, slot in sorted(tool_calls.items())
         ]
         if usage.completion_tokens == 0 and (text_parts or calls):
-            usage = Usage(usage.prompt_tokens, streamed_chars // _CHARS_PER_TOKEN, estimated=True)
+            usage = Usage(usage.prompt_tokens, streamed_bytes, estimated=True)
         reasoning: dict[str, Any] | None = None
         if reasoning_details:
             reasoning = {"reasoning_details": reasoning_details}
@@ -212,7 +227,7 @@ class OpenAICompatProvider:
             usage=usage,
             finish_reason="tool_calls" if calls else finish_reason,
             latency_ms=_ms(start),
-            raw={"model": served_model or self.model, "streamed_chars": streamed_chars},
+            raw={"model": served_model or self.model, "streamed_bytes": streamed_bytes},
             model=served_model,
             reasoning=reasoning,
         )
@@ -241,8 +256,18 @@ class OpenAICompatProvider:
             return None
         pricing = entry.get("pricing") or {}
         try:
-            return float(pricing.get("prompt", "1")), float(pricing.get("completion", "1"))
-        except (TypeError, ValueError):
+            values = float(pricing["prompt"]), float(pricing["completion"])
+            if not all(math.isfinite(value) and value >= 0 for value in values):
+                return None
+            # Fixed/request/image charges are not represented by the token ledger.
+            if any(
+                float(value) != 0
+                for key, value in pricing.items()
+                if key not in {"prompt", "completion", "input_cache_read", "input_cache_write"}
+            ):
+                return None
+            return values
+        except (KeyError, TypeError, ValueError):
             return None
 
     def verify_model_free(self) -> tuple[str, str]:
@@ -300,7 +325,7 @@ def _merge_usage(acc: Usage, u: dict[str, Any] | None) -> Usage:
     return Usage(
         prompt_tokens=u.get("prompt_tokens", acc.prompt_tokens),
         completion_tokens=u.get("completion_tokens", acc.completion_tokens),
-        estimated=False,
+        estimated="prompt_tokens" not in u or "completion_tokens" not in u,
     )
 
 

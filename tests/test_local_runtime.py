@@ -113,8 +113,10 @@ def test_orchestrator_local_mode_autoselects_model(monkeypatch: pytest.MonkeyPat
         ollama_version="test",
     )
     monkeypatch.setattr("secrev.orchestrator.plan_local_runtime", lambda *args, **kwargs: plan)
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
     cfg = RunConfig(
-        workspace=tmp_path,
+        workspace=workspace,
         out=tmp_path / "report.md",
         budget=1.0,
         model="qwen3:8b",

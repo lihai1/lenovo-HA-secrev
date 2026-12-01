@@ -91,7 +91,31 @@ def record_observation(args: ObservationRecord, ctx: ToolContext) -> ToolOutput:
     return _accept(ctx, args, lambda recs, r, seq: recs.add_observation(r, seq))
 
 
+def _missing_coverage(args: FinishArgs, ctx: ToolContext) -> list[str]:
+    """Each required category needs a grounded record or an explicit limitation."""
+    records = ctx.records
+    categories = {
+        "project_profile": records.profile,
+        "entry_points": records.entry_points,
+        "trust_boundaries": records.trust_boundaries,
+        "secrets_handling": records.secrets,
+        "dependency_posture": records.dependencies,
+    }
+    return [name for name, value in categories.items() if not value and name not in args.coverage_gaps]
+
+
 def finish(args: FinishArgs, ctx: ToolContext) -> ToolOutput:
+    missing = _missing_coverage(args, ctx)
+    if not ctx.ledger.files_read() or missing:
+        return ToolOutput(
+            ok=False,
+            error_kind="incomplete_coverage",
+            model_text=(
+                "ERROR: review cannot complete without reading source files. Record each attack-surface category "
+                "or explain it in finish.coverage_gaps as unknown/not applicable with a reason. "
+                f"Missing categories: {missing}. Zero observations is acceptable."
+            ),
+        )
     ctx.records.finish = FinishArgs(**args.model_dump())
     text = "OK: finish accepted. Assembling the report."
     return ToolOutput(ok=True, model_text=text, preview=text, record_id="finish")

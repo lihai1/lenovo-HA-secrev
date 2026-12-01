@@ -88,6 +88,16 @@ class FinishArgs(BaseModel):
     checked: list[str] = Field(min_length=1, max_length=50)
     not_checked: list[str] = Field(max_length=50, default=[])
     statement: str = Field(min_length=3, max_length=4000)
+    coverage_gaps: dict[
+        Literal["project_profile", "entry_points", "trust_boundaries", "secrets_handling", "dependency_posture"],
+        str,
+    ] = Field(default_factory=dict, description="For each unrecorded category, explain unknown/not applicable and why")
+
+    @model_validator(mode="after")
+    def _meaningful_gaps(self) -> FinishArgs:
+        if any(len(reason.strip()) < 3 or len(reason) > 1000 for reason in self.coverage_gaps.values()):
+            raise ValueError("each coverage gap needs a reason of 3–1000 nonblank characters")
+        return self
 
 
 class StateSummary(BaseModel):
@@ -180,6 +190,7 @@ class CoverageNotes(BaseModel):
     not_checked: list[str] = Field(default=[])
     statement: str = ""
     files_read: list[dict] = Field(default=[])
+    coverage_gaps: dict[str, str] = Field(default_factory=dict)
 
 
 class RunMetadata(BaseModel):

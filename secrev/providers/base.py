@@ -68,9 +68,11 @@ class ProviderError(Exception):
         status: int = 0,
         retry_after: float | None = None,
         retryable: bool = False,
+        billable: bool | None = None,
     ):
         super().__init__(message)
         self.status = status
+        self.billable = billable  # False only for a documented, confirmed unbilled rejection.
         self.retry_after = retry_after
         self.retryable = retryable
 

@@ -90,6 +90,13 @@
           },
           "title": "Files Read",
           "type": "array"
+        },
+        "coverage_gaps": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Coverage Gaps",
+          "type": "object"
         }
       },
       "required": [
