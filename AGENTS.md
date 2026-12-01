@@ -559,3 +559,49 @@ Recommendation: D first, then A. Then correct any remaining claims to match meas
   Include tracked changes and companion documentation; exclude scratch `out/` artifacts.
 - Pre-commit validation: full offline pytest suite passed (255 passed, 1 skipped),
   Ruff check and format check passed (115 files), and diff whitespace check passed.
+
+## Author-led submission reflection (2026-12-01)
+
+- Created `SUBMISSION_REFLECTION.md` as the combined submission summary and personal
+  reflection, based on the author's answers and inspected commit history. Covers original
+  plan, completed work, remaining priorities, trade-offs, and a short personal reflection.
+- Author confirms parallel local/free-hosted exploration, OpenRouter as the practical
+  submission route, retry-driven quota pressure, and $0 actual OpenRouter API spending.
+  Work began Saturday night, mostly developed Monday, aligned Tuesday; numerical focused
+  hours remain unconfirmed. Do not infer hours from commits or extend OpenRouter cost
+  confirmation to all providers or coding-assistant subscriptions.
+- Read Lenovo Gmail thread `1a20dc34d440b909`: original email explicitly allows extra
+  time beyond eight hours and a repository of the candidate's choice. This supersedes
+  earlier interpretations of a mandatory eight-hour cap/missing pinned repository for
+  this submission. Latest email requests original plan, completed/unfinished work, and
+  decisions/trade-offs/limitations. Older documents still contain the earlier interpretation.
+- Current saved sample COST file confirms four LLM calls; historical summaries have
+  different counts. Latest commit records 255 offline tests passed, one skipped;
+  no tests or live runs were rerun for this prose-only task.
+
+## Approved reflection time estimate (2026-12-01)
+
+- Author approved approximately 16 focused hours: 2 Saturday night for requirements
+  and planning, 10 Monday for implementation/integration testing, 4 Tuesday for
+  diagnosis and final alignment. Retrospective estimate, not tracked time; excludes
+  unattended test/model waiting. Supersedes the unconfirmed-hours note above.
+- Updated `SUBMISSION_REFLECTION.md`; documentation-only whitespace check passed.
+
+## Submission commit message and email preparation (2026-12-01)
+
+- Prepared a documentation commit message scoped to `SUBMISSION_REFLECTION.md` and
+  `AGENTS.md`; scratch `out/` excluded. No staging, commit, push, or email send performed.
+- Prepared an in-chat reply to Ziv covering original plan, completed/unfinished work,
+  trade-offs, approved ~16-hour estimate, OpenRouter model and $0 OpenRouter cost.
+  Repository URL comes from origin; recipient access and publication of the new
+  reflection have not been verified. Publish the reflection before sending its link.
+
+## Reflection publication and Gmail reply (2026-12-01)
+
+- Author authorized committing/pushing the reflection and creating an unsent Gmail
+  reply to Ziv. Commit scope is `SUBMISSION_REFLECTION.md` and this log; excludes `out/`.
+- Reply covers all four latest-email status questions and original submission details:
+  repository/deliverables, approximate hours, provider/model, and cost. Links directly
+  to the combined reflection and distinguishes offline tests from live validation.
+- Documentation whitespace checked; no new runtime test claims. Email sending is not
+  authorized by this request. Recipient repository access remains unverified.
